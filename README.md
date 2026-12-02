@@ -154,7 +154,7 @@ Retrieval reporting will include Recall@K, Precision@K, MRR, and nDCG@K. Answer 
 
 ## Documentation
 
-The architecture and delivery plan is maintained in [`docs/architecture-plan.md`](docs/architecture-plan.md). It covers feasibility, data and graph schemas, ingestion and retrieval, API contracts, security, evaluation, observability, roadmap, and acceptance criteria.
+The detailed architecture and delivery plan is being reviewed before implementation. This README is the published overview; runnable setup, API reference, operations guidance, and detailed design documents will be added as their corresponding project phases are delivered.
 
 ## Contributing
 

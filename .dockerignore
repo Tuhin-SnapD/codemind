@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+.pytest_cache
+.ruff_cache
+.codemind-data
+__pycache__
+tests
+docs
+*.db

@@ -4,7 +4,7 @@
 
 CodeMind is a planned developer infrastructure platform for understanding software repositories: their symbols, dependencies, execution paths, tests, and architecture. Its goal is to help engineers investigate questions and changes with answers grounded in a specific repository commit and verifiable source locations.
 
-> **Project status:** Architecture and delivery plan. The initial repository currently contains design documentation; the application, deployment stack, and capabilities described below have not yet been implemented. There is no runnable service or supported quick start yet. This README describes the target product and distinguishes it from the current state.
+> **Project status:** Early implementation. Phase 0 and the first Phase 1 vertical slice are underway. The current service supports local Git or public GitHub ingestion for Python files, symbol and relationship extraction, and source citations. The broader architecture and capabilities below are planned and are not yet implemented.
 
 ## Why CodeMind
 
@@ -20,7 +20,7 @@ The system is intended to support:
 - Optional, isolated execution of selected tests for a proposed patch.
 - Reproducible retrieval evaluations and operational observability.
 
-These are **target capabilities**, not claims about the current repository.
+Repository Q&A, architecture analysis, impact analysis, bug investigation, test recommendations, patch proposals, and isolated test execution remain planned capabilities.
 
 ## Design principles
 
@@ -119,8 +119,10 @@ Patch proposals do not modify the original repository. If patch execution is ena
 | Capability | Status |
 |---|---|
 | Architecture and phased delivery plan | Documented |
-| Application source and API | Not implemented |
-| Repository ingestion and symbol extraction | Not implemented |
+| FastAPI health and repository/ingestion/symbol endpoints | Implemented (initial slice) |
+| Local Git and public GitHub ingestion | Implemented (initial slice; Python files only) |
+| Python Tree-sitter symbols and syntactic relationships | Implemented (initial slice) |
+| Citation-ready file and symbol source spans | Implemented (initial slice) |
 | PostgreSQL, Qdrant, OpenSearch, and Neo4j integration | Not implemented |
 | Hybrid retrieval and evidence validation | Not implemented |
 | Investigation agent and frontend | Not implemented |
@@ -142,9 +144,99 @@ Each phase should include implementation, tests, documentation, and a working de
 
 ## Getting started
 
-There is no application quick start yet because the runtime and deployment stack have not been implemented. The current initial commit is intended to establish the project repository and its product direction. Do not treat the planned architecture or roadmap as evidence that a feature is available.
+### Local development
 
-When a runnable development profile is delivered, this section will document the supported Python and Node versions, required services, environment configuration, startup commands, migrations, sample repository, and verification steps.
+Requirements: Python 3.12 or newer and Git. The initial vertical slice uses SQLite by default; Docker Compose provides PostgreSQL for integration and deployment development.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+$env:CODEMIND_DATABASE_URL = "sqlite:///./.codemind-data/codemind.db"
+python -m alembic upgrade head
+uvicorn codemind.main:app --reload
+```
+
+The API is available at `http://127.0.0.1:8000`; interactive API documentation is at `/docs`. Check readiness with `GET /api/v1/health/ready`.
+
+### Ingest a repository
+
+Register a public GitHub repository:
+
+```powershell
+$repository = Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:8000/api/v1/repositories `
+  -ContentType 'application/json' `
+  -Body '{"name":"sample","source_type":"github","source":"https://github.com/OWNER/REPOSITORY"}'
+
+$job = Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:8000/api/v1/repositories/$($repository.id)/ingestions" `
+  -ContentType 'application/json' `
+  -Body '{"ref":"main"}'
+```
+
+Ingest a local repository by allowing its parent directory before starting the API:
+
+```powershell
+$env:CODEMIND_ALLOWED_LOCAL_ROOTS = '["C:\\Users\\you\\src"]'
+```
+
+Then register it with `source_type` set to `local` and `source` set to the absolute repository root. Only Git repository roots within configured allowed roots are accepted. Ingestion is currently limited to Python source files and enforces file-count and byte-size limits.
+
+Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
+
+### Docker Compose
+
+```powershell
+$env:POSTGRES_PORT = "15432" # Optional: use another free host port.
+$env:CODEMIND_PORT = "18000" # Optional: use another free host port.
+docker compose up --build
+```
+
+Compose starts the API and PostgreSQL, binds service ports to localhost, and mounts `./repositories` read-only into the API container. The container default database password is for local development only. Set `POSTGRES_PASSWORD` before using a shared environment. GitHub URL ingestion works without a repository mount; local ingestion is restricted to the mounted directory.
+
+Set `CODEMIND_PORT` and `POSTGRES_PORT` to change host ports if the defaults are already occupied. The sample Compose stack is a development profile: it has no OIDC configuration, TLS termination, backup policy, or durable ingestion queue.
+
+### Configuration
+
+Settings use the `CODEMIND_` prefix and can be provided through environment variables or a local `.env` file. See [`.env.example`](.env.example) for the supported development settings.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CODEMIND_DATABASE_URL` | `sqlite:///./.codemind-data/codemind.db` | SQLAlchemy database URL; Compose supplies PostgreSQL |
+| `CODEMIND_ALLOWED_LOCAL_ROOTS` | `[]` | JSON array of local Git repository parent paths the service may read |
+| `CODEMIND_MAX_REPOSITORY_FILES` | `20000` | Upper bound on supported source blobs inspected per ingestion |
+| `CODEMIND_MAX_FILE_BYTES` | `1000000` | Maximum source blob size accepted for parsing |
+| `CODEMIND_MAX_TOTAL_BYTES` | `50000000` | Maximum cumulative supported-source bytes per ingestion |
+
+### Initial API surface
+
+The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the interactive reference at `/docs`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/health/live` | Process liveness |
+| `GET` | `/api/v1/health/ready` | Database readiness |
+| `POST` | `/api/v1/repositories` | Register a public GitHub URL or configured local repository |
+| `GET` | `/api/v1/repositories` | List registered repositories |
+| `POST` | `/api/v1/repositories/{id}/ingestions` | Queue indexing for a ref or commit |
+| `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed counts |
+| `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
+| `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}` | Read a symbol and its extracted relationships |
+| `GET` | `/api/v1/repositories/{id}/files/{file_id}` | Read exact stored source for the indexed commit |
+
+## Development checks
+
+```powershell
+python -m pytest
+ruff check .
+ruff format --check .
+$env:CODEMIND_DATABASE_URL = "sqlite:///./.codemind-data/migration-check.db"
+python -m alembic upgrade head
+docker compose config --quiet
+```
+
+The tests cover Python declarations, syntax-error recovery, same-file call evidence, API health and input validation, and a real local Git commit ingestion including repeat ingestion behavior.
 
 ## Evaluation
 

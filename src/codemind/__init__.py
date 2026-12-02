@@ -1,0 +1,1 @@
+"""CodeMind codebase intelligence service."""

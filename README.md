@@ -4,7 +4,7 @@
 
 CodeMind is a planned developer infrastructure platform for understanding software repositories: their symbols, dependencies, execution paths, tests, and architecture. Its goal is to help engineers investigate questions and changes with answers grounded in a specific repository commit and verifiable source locations.
 
-> **Project status:** Early implementation. Foundation, multi-language indexing, lexical/symbol retrieval, bounded graph traversal, and a basic UI are in place. A deterministic investigation slice answers definition, caller, impact, and source questions with commit-pinned citations. Dense search, external search indexes, and model-generated repository Q&A remain planned.
+> **Project status:** Active vertical slice + Code Intelligence Workbench. Foundation, multi-language Tree-sitter indexing (`Python`, `JavaScript`, `TypeScript`, `TSX`, `Go`, `Java`), snapshot-wide cross-file import/call resolution, hybrid lexical/symbol/dense/graph retrieval, deterministic commit-pinned investigations, and a full-width 5-tab workbench UI (`Ask & Search`, `Graph Explorer`, `Route Traces`, `Time Machine`, `Codebase X-Ray`, plus a Full-File Citation Drawer) are implemented. Model-generated Q&A, sandboxed patch execution, and benchmark suites remain planned.
 
 ## Why CodeMind
 
@@ -119,20 +119,24 @@ Patch proposals do not modify the original repository. If patch execution is ena
 | Capability | Status |
 |---|---|
 | Architecture and phased delivery plan | Documented |
-| FastAPI health and repository/ingestion/symbol endpoints | Implemented (initial slice) |
-| Local Git and public GitHub ingestion | Implemented (initial slice) |
+| FastAPI health and repository/ingestion/symbol/file endpoints | Implemented |
+| Local Git and public GitHub ingestion + repository deletion | Implemented |
 | Tree-sitter symbols and syntactic relationships for Python, JavaScript, TypeScript, Go, and Java | Implemented (initial adapters; language-specific coverage varies) |
+| Cross-file `IMPORTS` and `CALLS` resolution (`cross_file_import` for Python/JS/TS; `same_package_unique` for Go) | Implemented (snapshot-wide pass with honest confidence labels) |
 | Incremental indexing of directly indexed parent commits | Implemented; unchanged file snapshots are reused and changed/deleted counts are reported |
-| Citation-ready file and symbol source spans | Implemented (initial slice) |
+| Citation-ready file and symbol source spans + full-file viewer by ID or path/commit | Implemented |
 | PostgreSQL integration | Implemented for canonical repository and index records |
 | OpenSearch BM25 indexing and retrieval | Implemented as an optional, commit-filtered channel |
 | Qdrant dense retrieval with Ollama embeddings | Implemented as an optional channel; requires a reachable embedding model |
-| Neo4j graph storage and traversal | Implemented for bounded, commit-scoped resolved/unresolved relationship traversal, with PostgreSQL fallback |
-| Lexical source and symbol retrieval with reciprocal-rank fusion | Implemented as an initial database-backed retrieval slice |
+| Neo4j graph storage and traversal | Implemented for bounded, commit-scoped resolved/unresolved relationship traversal, with PostgreSQL/SQLite fallback |
+| Lexical source and symbol retrieval with reciprocal-rank fusion | Implemented as a database-backed retrieval slice with optional OpenSearch and Qdrant fusion |
 | Citation provenance in retrieval results | Implemented using indexed file, symbol, commit, and line records |
-| Basic repository browser and source search UI | Implemented at `/` |
-| Commit-scoped bounded symbol relationship traversal | Implemented as a PostgreSQL-backed initial graph slice |
-| Bounded deterministic definition, caller, impact, and source investigations | Implemented as an initial evidence-backed slice |
+| Full-width Code Intelligence Workbench UI (`Ask & Search`, `Graph Explorer`, `Route Traces`, `Time Machine`, `Codebase X-Ray`, Full-File Drawer) | Implemented at `/` |
+| Interactive SVG Graph & Blast-Radius Explorer (pan/zoom/drag, hop layout, unresolved ghost nodes, evidence inspector) | Implemented |
+| Route-to-Test tracing (`Route → Handler → Downstream Callees → Matched Tests`) | Implemented |
+| Commit Time Machine (commit-to-commit file, symbol, caller-footprint, and call-edge diff) | Implemented |
+| Codebase X-Ray (Language DNA, fan-in hubs, fan-out hotspots, orphan radar, unresolved call density) | Implemented |
+| Bounded deterministic definition, caller, impact, and source investigations | Implemented |
 | Model-generated repository Q&A and broader investigation agent | Not implemented |
 | Sandboxed patch execution | Not implemented |
 | Benchmarks, dashboards, and deployment | Not implemented |
@@ -193,11 +197,34 @@ Then register it with `source_type` set to `local` and `source` set to the absol
 
 Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Its result includes total indexed files/symbols and the reused, changed, and deleted file counts. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
 
-Use the UI to select an indexed repository and search source or symbols. The matching `GET /api/v1/repositories/{repository_id}/search?q=prepare_url` endpoint combines database-backed lexical and symbol rankings with optional OpenSearch BM25 and Qdrant dense rankings using reciprocal-rank fusion. Results are pinned to one commit and include path, line range, and source excerpt; symbol results can also show indexed callers. OpenSearch indexing runs after ingestion. Dense indexing uses Ollama's `/api/embed` endpoint with the configured model; if Ollama is unavailable, lexical search stays available and the dense channel reports unavailable. Use **Rebuild search indexes** to backfill configured indexes for commits already in CodeMind.
+### Code Intelligence Workbench UI
 
-Symbol results also offer **Explore relationships**. The `GET /api/v1/repositories/{repository_id}/symbols/{symbol_id}/graph` endpoint walks incoming and outgoing indexed relationships within that symbol's exact commit snapshot. Traversal is capped at three hops, 100 nodes, and 2,000 edges. Relationship evidence includes its source path, line, confidence, and parser evidence. Neo4j backs the bounded traversal with PostgreSQL fallback; an interactive graph canvas remains future work.
+The web workbench at `/` provides a full-width, single-page workspace organized around a sticky top command bar and five explorer tabs:
 
-Use **Ask CodeMind** to run a bounded investigation over the latest successful indexed commit (or use `POST /api/v1/repositories/{repository_id}/investigations` with a question, optional intent, commit prefix, and evidence limit). The workflow returns a concise deterministic result plus cited source spans. Caller and impact questions use indexed direct-call edges. It abstains when no evidence matches and labels limitations. It does not use an LLM, so broad architecture or bug questions return relevant evidence rather than a generated explanation.
+- **Top Command Bar & Repository Management**: Switch between indexed repositories (with duplicate-name disambiguation), view a live pulse pill (`commit · files · symbols · resolved calls · languages`), register and index a GitHub or allowed local repository via **+ Add repository**, run **Rebuild indexes** (which re-runs cross-file relationship resolution and backfills OpenSearch, Qdrant, and Neo4j for saved commits), or remove a repository via the two-step **Remove** control (`DELETE /api/v1/repositories/{id}`).
+- **Ask & Search** (`#tabExplore`):
+  - Selecting an indexed repository immediately loads a two-column **Bento Overview** of **Top Architectural Hubs** (with one-click `Callers` and `Graph` actions) and **API Entrypoint Routes** (or **Complexity Hotspots** when no routes exist, with one-click `File` and `Graph` actions).
+  - **Ask CodeMind** (`POST /api/v1/repositories/{id}/investigations`) runs a bounded, deterministic investigation (`definition`, `callers`, `impact`, or `search`) over the latest successful commit, returning cited source spans and explicit scope/limitations without relying on an LLM.
+  - **Search code** (`GET /api/v1/repositories/{id}/search?q=...`) fuses database-backed lexical and symbol rankings with optional OpenSearch BM25 and Qdrant dense channels via reciprocal-rank fusion. Symbol cards include **Show callers**, **Explore relationships**, and **View full file**.
+- **Graph Explorer** (`#tabGraph`):
+  - Launches an interactive SVG node-link canvas backed by `GET /api/v1/repositories/{id}/symbols/{symbol_id}/graph` (capped at 3 hops, 100 nodes, and 2,000 edges; Neo4j when configured with SQL database fallback).
+  - Supports **Blast Radius** mode (coloring upstream callers by hop distance `+1`, `+2+` and downstream callees around the selected focus node) vs. **By Kind** mode, depth selection (`1–3` hops), edge filtering (`All`, `CALLS`, `IMPORTS`), an **Unresolved** toggle to preview external/unresolved parser references as dashed ghost nodes, pan/zoom/fit/node dragging, double-click re-centering, fullscreen mode, and a side inspector for node source and edge evidence.
+- **Route Traces** (`#showTraces`):
+  - Calls `GET /api/v1/repositories/{id}/traces` to discover HTTP route decorators (`@app.get`, `@router.post`, Express/Fastify `app.get`, etc.), trace up to two hops of downstream callees across files, and match tests via call-graph reachability or route-string references. Every handler, callee, and test chip jumps straight into the **Graph Explorer**.
+- **Time Machine** (`#showDiff`):
+  - Lists indexed commits (`GET /api/v1/repositories/{id}/ingestions`), lets you index any additional commit or branch inline, and diffs any two commits (`GET /api/v1/repositories/{id}/diff?base=...&target=...`) to show file changes, added/removed/modified symbols, caller-footprint deltas (`base_callers → target_callers`), and added/removed resolved call edges.
+- **Codebase X-Ray** (`#showXray`):
+  - Calls `GET /api/v1/repositories/{id}/xray` with an interactive commit selector to display a **Language DNA** breakdown bar, **Architectural Hubs** (highest fan-in), **Complexity & Fan-Out Hotspots**, **Orphan Radar** (functions/methods with zero indexed callers, excluding tests, routes, and dunder methods), and **Unresolved Call Density by File**.
+- **Full-File Citation Drawer**:
+  - Clicking **View full file** / **File** on any search result, investigation citation, route handler, X-Ray file, or graph node opens a slide-over source viewer backed by `GET /api/v1/repositories/{id}/file?path=...&commit=...` with line numbers, highlighted target spans, and **Jump to highlight**.
+
+### Cross-file resolution and Neo4j projection
+
+During ingestion (and **Rebuild indexes**), `resolve_cross_file_relationships` performs a deterministic snapshot-wide pass after per-file Tree-sitter parsing:
+
+- Links Python `import` / `from ... import ...` and relative JS/TS `import` statements to target modules and symbols in the same commit (`cross_file_import`), and links unresolved `CALLS` edges through each file's imported symbol/module aliases (plus same-directory Go package calls as `same_package_unique`, and `self.` / `this.` class method calls as `same_file_unique`).
+- Unresolved calls and imports remain honestly labeled (`unresolved` / `parser_confirmed`) rather than guessed.
+- When Neo4j is configured, ingestion writes one `CodeSnapshot` per successful commit, `CodeSymbol` nodes with source locations, resolved `CODE_RELATIONSHIP` edges with confidence/evidence, and `UnresolvedCodeReference` nodes for unresolved edges. The `/graph` endpoint reads bounded neighbors from Neo4j and falls back to PostgreSQL/SQLite if Neo4j is unavailable.
 
 ### Docker Compose
 
@@ -211,7 +238,7 @@ Compose starts the API, PostgreSQL, OpenSearch, Qdrant, and Neo4j, binds host po
 
 The lexical OpenSearch channel works without a model. To enable dense vectors, run Ollama on the host, pull the `embeddinggemma` model (`ollama pull embeddinggemma`), and set `CODEMIND_OLLAMA_URL=http://host.docker.internal:11434` in the Compose `.env` file. Then restart the API and use **Rebuild search indexes** for existing repositories. The app reports `waiting_for_ollama` until it can embed source and query text.
 
-Neo4j receives one `CodeSnapshot` per successful ingestion, `CodeSymbol` nodes with source locations, resolved `CODE_RELATIONSHIP` edges with confidence/evidence, and `UnresolvedCodeReference` nodes for unresolved edges. Ingestion writes this projection automatically; **Rebuild search indexes** also rebuilds graph snapshots for existing commits. The graph endpoint reads bounded neighbors from Neo4j and looks up exact source excerpts in PostgreSQL; it falls back to PostgreSQL traversal if Neo4j is unavailable. A visual graph canvas remains outstanding.
+Neo4j receives one `CodeSnapshot` per successful ingestion, `CodeSymbol` nodes with source locations, resolved `CODE_RELATIONSHIP` edges with confidence/evidence, and `UnresolvedCodeReference` nodes for unresolved edges. Ingestion writes this projection automatically; **Rebuild indexes** also re-runs cross-file resolution and rebuilds graph snapshots for existing commits. The graph endpoint reads bounded neighbors from Neo4j and looks up exact source excerpts in PostgreSQL; it falls back to PostgreSQL/SQLite traversal if Neo4j is unavailable.
 
 Set `CODEMIND_PORT`, `POSTGRES_PORT`, `OPENSEARCH_PORT`, `QDRANT_PORT`, and `NEO4J_PORT` to change host ports if the defaults are already occupied. The sample Compose stack is a development profile: it has no OIDC configuration, TLS termination, backup policy, or durable ingestion queue.
 
@@ -231,8 +258,12 @@ Settings use the `CODEMIND_` prefix and can be provided through environment vari
 | `CODEMIND_OLLAMA_URL` | empty | Ollama embedding API; optional, Compose can reach a host service through `host.docker.internal` |
 | `CODEMIND_EMBEDDING_MODEL` | `embeddinggemma` | Ollama embedding model name |
 | `CODEMIND_RETRIEVAL_TIMEOUT_SECONDS` | `5` | Timeout for derived-index and embedding requests |
+| `CODEMIND_NEO4J_URL` | empty | Neo4j HTTP Query API endpoint; Compose sets its internal service URL |
+| `CODEMIND_NEO4J_DATABASE` | `neo4j` | Target Neo4j database name |
+| `CODEMIND_NEO4J_USERNAME` | `neo4j` | Neo4j authentication username |
+| `CODEMIND_NEO4J_PASSWORD` | empty | Neo4j authentication password |
 
-### Initial API surface
+### API surface
 
 The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the interactive reference at `/docs`.
 
@@ -242,16 +273,22 @@ The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the inte
 | `GET` | `/api/v1/health/ready` | Database readiness |
 | `POST` | `/api/v1/repositories` | Register a public GitHub URL or configured local repository |
 | `GET` | `/api/v1/repositories` | List registered repositories |
+| `DELETE` | `/api/v1/repositories/{id}` | Remove a repository and all its indexed snapshots |
 | `POST` | `/api/v1/repositories/{id}/ingestions` | Queue indexing for a ref or commit |
-| `POST` | `/api/v1/repositories/{id}/reindex` | Backfill configured derived indexes for successful commits |
+| `GET` | `/api/v1/repositories/{id}/ingestions` | List repository ingestion jobs and indexed commits |
+| `POST` | `/api/v1/repositories/{id}/reindex` | Re-run cross-file resolution and backfill derived indexes for successful commits |
 | `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed/reused/changed/deleted counts |
 | `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
 | `GET` | `/api/v1/repositories/{id}/search?q=...` | Search indexed source and symbols with commit-pinned evidence |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}` | Read a symbol and its extracted relationships |
-| `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/callers` | Find indexed same-repository call sites for a symbol |
+| `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/callers` | Find indexed same- and cross-file call sites for a symbol |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/graph` | Traverse bounded, commit-scoped relationships around a symbol |
+| `GET` | `/api/v1/repositories/{id}/traces` | Trace HTTP routes to handlers, downstream callees, and matched tests |
+| `GET` | `/api/v1/repositories/{id}/diff` | Compare file, symbol, caller-footprint, and call-edge drift between two commits |
+| `GET` | `/api/v1/repositories/{id}/xray` | Compute language DNA, fan-in hubs, fan-out hotspots, orphan radar, and unresolved call density |
 | `POST` | `/api/v1/repositories/{id}/investigations` | Run a bounded, commit-pinned evidence investigation |
-| `GET` | `/api/v1/repositories/{id}/files/{file_id}` | Read exact stored source for the indexed commit |
+| `GET` | `/api/v1/repositories/{id}/file?path=...` | Read full stored file contents by path and optional commit prefix |
+| `GET` | `/api/v1/repositories/{id}/files/{file_id}` | Read exact stored source for an indexed file ID |
 
 ## Development checks
 
@@ -264,7 +301,7 @@ python -m alembic upgrade head
 docker compose config --quiet
 ```
 
-The tests cover five language adapters, syntax-error recovery, same-file call evidence, API health and input validation, real local Git ingestion, repeat ingestion behavior, and equivalence between incremental and clean full indexing.
+The 21 tests cover five language adapters, syntax-error recovery, same-file and cross-file call/import resolution, route-to-test tracing, commit time-machine diffs, codebase X-ray metrics, file lookup and repository deletion, API health and input validation, real local Git ingestion, repeat ingestion behavior, and equivalence between incremental and clean full indexing.
 
 ## Evaluation
 

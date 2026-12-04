@@ -61,3 +61,18 @@ class RelationshipRead(BaseModel):
     end_line: int
     evidence: str
     target_symbol_id: str | None
+
+
+class CallerRead(BaseModel):
+    caller_symbol_id: str
+    name: str
+    qualified_name: str
+    kind: str
+    path: str
+    commit_hash: str
+    symbol_start_line: int
+    symbol_end_line: int
+    call_start_line: int
+    call_end_line: int
+    confidence: str
+    evidence: str

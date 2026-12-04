@@ -223,6 +223,7 @@ The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the inte
 | `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed counts |
 | `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}` | Read a symbol and its extracted relationships |
+| `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/callers` | Find indexed same-repository call sites for a symbol |
 | `GET` | `/api/v1/repositories/{id}/files/{file_id}` | Read exact stored source for the indexed commit |
 
 ## Development checks

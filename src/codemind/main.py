@@ -8,6 +8,7 @@ from codemind.db import Base, SessionLocal, engine, get_db
 from codemind.ingestion import IngestionError, ingest_repository
 from codemind.models import Ingestion, Relationship, Repository, SourceFile, Symbol
 from codemind.schemas import (
+    CallerRead,
     IngestionCreate,
     IngestionRead,
     RelationshipRead,
@@ -183,6 +184,64 @@ def get_symbol(repository_id: str, symbol_id: str, db: Session = Depends(get_db)
             RelationshipRead.model_validate(edge).model_dump() for edge in relationships
         ],
     }
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/symbols/{symbol_id}/callers",
+    response_model=list[CallerRead],
+    tags=["symbols"],
+)
+def get_callers(
+    repository_id: str,
+    symbol_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    target_exists = db.scalar(
+        select(Symbol.id)
+        .join(SourceFile, Symbol.file_id == SourceFile.id)
+        .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
+        .where(
+            Symbol.id == symbol_id,
+            Ingestion.repository_id == repository_id,
+            Ingestion.state == "succeeded",
+        )
+    )
+    if target_exists is None:
+        raise HTTPException(status_code=404, detail="Symbol not found")
+
+    rows = db.execute(
+        select(Relationship, Symbol, SourceFile, Ingestion)
+        .join(Symbol, Relationship.source_symbol_id == Symbol.id)
+        .join(SourceFile, Symbol.file_id == SourceFile.id)
+        .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
+        .where(
+            Relationship.kind == "CALLS",
+            Relationship.target_symbol_id == symbol_id,
+            Relationship.ingestion_id == Ingestion.id,
+            Ingestion.repository_id == repository_id,
+            Ingestion.state == "succeeded",
+        )
+        .order_by(SourceFile.path, Relationship.start_line)
+        .limit(limit)
+    ).all()
+    return [
+        CallerRead(
+            caller_symbol_id=caller.id,
+            name=caller.name,
+            qualified_name=caller.qualified_name,
+            kind=caller.kind,
+            path=source_file.path,
+            commit_hash=ingestion.commit_hash,
+            symbol_start_line=caller.start_line,
+            symbol_end_line=caller.end_line,
+            call_start_line=edge.start_line,
+            call_end_line=edge.end_line,
+            confidence=edge.confidence,
+            evidence=edge.evidence,
+        )
+        for edge, caller, source_file, ingestion in rows
+    ]
 
 
 @app.get("/api/v1/repositories/{repository_id}/files/{file_id}", tags=["files"])

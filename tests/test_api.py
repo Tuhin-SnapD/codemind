@@ -37,7 +37,10 @@ def test_rejects_github_url_with_credentials():
 def test_local_repository_ingestion_api_returns_commit_bound_symbol(tmp_path, monkeypatch):
     source = tmp_path / "sample"
     source.mkdir()
-    (source / "app.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
+    (source / "app.py").write_text(
+        "def answer():\n    return validate()\n\ndef validate():\n    return 42\n",
+        encoding="utf-8",
+    )
     repo = Repo.init(source)
     writer = repo.config_writer()
     writer.set_value("user", "name", "CodeMind Test")
@@ -73,8 +76,18 @@ def test_local_repository_ingestion_api_returns_commit_bound_symbol(tmp_path, mo
         completed = client.get(f"/api/v1/ingestions/{ingestion_id}").json()
         assert completed["state"] == "succeeded"
         assert completed["commit_hash"] == repo.head.commit.hexsha
-        symbols = client.get(f"/api/v1/repositories/{repository_id}/symbols?q=answer").json()
+        symbols = client.get(f"/api/v1/repositories/{repository_id}/symbols?q=validate").json()
         assert len(symbols) == 1
         assert symbols[0]["path"] == "app.py"
-        assert symbols[0]["start_line"] == 1
+        assert symbols[0]["start_line"] == 4
         assert symbols[0]["commit_hash"] == repo.head.commit.hexsha
+
+        callers = client.get(
+            f"/api/v1/repositories/{repository_id}/symbols/{symbols[0]['id']}/callers"
+        )
+        assert callers.status_code == 200
+        assert len(callers.json()) == 1
+        assert callers.json()[0]["qualified_name"] == "answer"
+        assert callers.json()[0]["call_start_line"] == 2
+        assert callers.json()[0]["confidence"] == "same_file_unique"
+        assert callers.json()[0]["evidence"] == "validate()"

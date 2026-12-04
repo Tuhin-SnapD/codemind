@@ -197,6 +197,7 @@ All routes are under `/api/v1`; JSON errors use `{ "error": { "code", "message",
 | `GET /ingestions/{job_id}` | State, progress stage, counts, retryable failure summary |
 | `GET /repositories/{id}/symbols` | Filter symbols by query, path, language, type, commit |
 | `GET /repositories/{id}/symbols/{symbol_id}` | Definition, callers/callees summary, related tests, citations |
+| `GET /repositories/{id}/symbols/{symbol_id}/callers` | Indexed same-repository call sites with source provenance |
 | `GET /repositories/{id}/graph` | Bounded graph neighborhood by symbol/path and allowed edge types |
 | `POST /repositories/{id}/investigations` | Ask Q&A/architecture/impact/bug/test question; returns investigation ID |
 | `GET /investigations/{id}` | Structured answer, evidence/citations, status, trace metadata permitted to caller |

@@ -4,7 +4,7 @@
 
 CodeMind is a planned developer infrastructure platform for understanding software repositories: their symbols, dependencies, execution paths, tests, and architecture. Its goal is to help engineers investigate questions and changes with answers grounded in a specific repository commit and verifiable source locations.
 
-> **Project status:** Early implementation. Phase 0 and the first Phase 1 vertical slice are underway. The current service supports local Git or public GitHub ingestion for Python files, symbol and relationship extraction, and source citations. The broader architecture and capabilities below are planned and are not yet implemented.
+> **Project status:** Early implementation. Phases 0–2 are in place: local Git or public GitHub ingestion, Tree-sitter symbol extraction for Python, JavaScript, TypeScript, Go, and Java, and incremental reuse of unchanged files across directly indexed parent commits. The broader retrieval, graph, agent, and patch capabilities remain planned.
 
 ## Why CodeMind
 
@@ -120,8 +120,9 @@ Patch proposals do not modify the original repository. If patch execution is ena
 |---|---|
 | Architecture and phased delivery plan | Documented |
 | FastAPI health and repository/ingestion/symbol endpoints | Implemented (initial slice) |
-| Local Git and public GitHub ingestion | Implemented (initial slice; Python files only) |
-| Python Tree-sitter symbols and syntactic relationships | Implemented (initial slice) |
+| Local Git and public GitHub ingestion | Implemented (initial slice) |
+| Tree-sitter symbols and syntactic relationships for Python, JavaScript, TypeScript, Go, and Java | Implemented (initial adapters; language-specific coverage varies) |
+| Incremental indexing of directly indexed parent commits | Implemented; unchanged file snapshots are reused and changed/deleted counts are reported |
 | Citation-ready file and symbol source spans | Implemented (initial slice) |
 | PostgreSQL, Qdrant, OpenSearch, and Neo4j integration | Not implemented |
 | Hybrid retrieval and evidence validation | Not implemented |
@@ -181,9 +182,9 @@ Ingest a local repository by allowing its parent directory before starting the A
 $env:CODEMIND_ALLOWED_LOCAL_ROOTS = '["C:\\Users\\you\\src"]'
 ```
 
-Then register it with `source_type` set to `local` and `source` set to the absolute repository root. Only Git repository roots within configured allowed roots are accepted. Ingestion is currently limited to Python source files and enforces file-count and byte-size limits.
+Then register it with `source_type` set to `local` and `source` set to the absolute repository root. Only Git repository roots within configured allowed roots are accepted. Ingestion supports Python, JavaScript, TypeScript, Go, and Java source files and enforces file-count and byte-size limits. If the directly indexed parent commit is available, unchanged supported files and their extracted records are reused; the other files are parsed again.
 
-Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
+Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Its result includes total indexed files/symbols and the reused, changed, and deleted file counts. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
 
 ### Docker Compose
 
@@ -220,7 +221,7 @@ The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the inte
 | `POST` | `/api/v1/repositories` | Register a public GitHub URL or configured local repository |
 | `GET` | `/api/v1/repositories` | List registered repositories |
 | `POST` | `/api/v1/repositories/{id}/ingestions` | Queue indexing for a ref or commit |
-| `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed counts |
+| `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed/reused/changed/deleted counts |
 | `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}` | Read a symbol and its extracted relationships |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/callers` | Find indexed same-repository call sites for a symbol |
@@ -237,7 +238,7 @@ python -m alembic upgrade head
 docker compose config --quiet
 ```
 
-The tests cover Python declarations, syntax-error recovery, same-file call evidence, API health and input validation, and a real local Git commit ingestion including repeat ingestion behavior.
+The tests cover five language adapters, syntax-error recovery, same-file call evidence, API health and input validation, real local Git ingestion, repeat ingestion behavior, and equivalence between incremental and clean full indexing.
 
 ## Evaluation
 

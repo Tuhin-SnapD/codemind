@@ -33,6 +33,9 @@ class IngestionRead(BaseModel):
     state: str
     files_indexed: int
     symbols_indexed: int
+    files_reused: int
+    files_changed: int
+    files_deleted: int
     error: str | None
     created_at: datetime
     completed_at: datetime | None

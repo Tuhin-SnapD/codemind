@@ -13,7 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from codemind.codeintel.python import ParseResult, parse_python
+from codemind.codeintel import SUPPORTED_EXTENSIONS, parse_source
+from codemind.codeintel.python import ParseResult
 from codemind.config import get_settings
 from codemind.models import (
     Ingestion,
@@ -25,7 +26,6 @@ from codemind.models import (
     Relationship as RelationshipRow,
 )
 
-SUPPORTED_EXTENSIONS = {".py": "python"}
 IGNORED_DIRS = {
     ".git",
     "__pycache__",
@@ -90,7 +90,7 @@ def _store_parse(
     if b"\x00" in raw:
         return None
     content = raw.decode("utf-8", errors="replace")
-    parsed: ParseResult = parse_python(content)
+    parsed: ParseResult = parse_source(content, language)
     source_file = SourceFile(
         ingestion_id=ingestion.id,
         path=path,
@@ -131,6 +131,57 @@ def _store_parse(
             )
         )
     return len(parsed.symbols)
+
+
+def _reuse_file(db: Session, ingestion: Ingestion, previous: SourceFile) -> int:
+    source_file = SourceFile(
+        ingestion_id=ingestion.id,
+        path=previous.path,
+        language=previous.language,
+        blob_hash=previous.blob_hash,
+        content=previous.content,
+        parse_status=previous.parse_status,
+    )
+    db.add(source_file)
+    db.flush()
+
+    symbol_id_map: dict[str, str] = {}
+    previous_symbols = db.scalars(select(Symbol).where(Symbol.file_id == previous.id)).all()
+    for previous_symbol in previous_symbols:
+        symbol = Symbol(
+            file_id=source_file.id,
+            stable_key=previous_symbol.stable_key,
+            name=previous_symbol.name,
+            qualified_name=previous_symbol.qualified_name,
+            kind=previous_symbol.kind,
+            language=previous_symbol.language,
+            start_line=previous_symbol.start_line,
+            end_line=previous_symbol.end_line,
+            source=previous_symbol.source,
+        )
+        db.add(symbol)
+        db.flush()
+        symbol_id_map[previous_symbol.id] = symbol.id
+
+    for previous_edge in db.scalars(
+        select(RelationshipRow).where(
+            RelationshipRow.ingestion_id == previous.ingestion_id,
+            RelationshipRow.source_symbol_id.in_(symbol_id_map.keys()),
+        )
+    ):
+        db.add(
+            RelationshipRow(
+                ingestion_id=ingestion.id,
+                source_symbol_id=symbol_id_map[previous_edge.source_symbol_id],
+                target_symbol_id=symbol_id_map.get(previous_edge.target_symbol_id or ""),
+                kind=previous_edge.kind,
+                confidence=previous_edge.confidence,
+                start_line=previous_edge.start_line,
+                end_line=previous_edge.end_line,
+                evidence=previous_edge.evidence,
+            )
+        )
+    return len(previous_symbols)
 
 
 def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
@@ -220,20 +271,51 @@ def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
                 db.commit()
                 return existing
 
+            parent_ingestion = None
+            for parent in commit.parents:
+                parent_ingestion = db.scalar(
+                    select(Ingestion).where(
+                        Ingestion.repository_id == repo.id,
+                        Ingestion.commit_hash == parent.hexsha,
+                        Ingestion.state == "succeeded",
+                    )
+                )
+                if parent_ingestion is not None:
+                    break
+            previous_files = {}
+            if parent_ingestion is not None:
+                previous_files = {
+                    source_file.path: source_file
+                    for source_file in db.scalars(
+                        select(SourceFile).where(SourceFile.ingestion_id == parent_ingestion.id)
+                    )
+                }
+
             file_count = 0
             total_bytes = 0
+            current_paths: set[str] = set()
             for path, language, blob in _walk_tree(commit.tree):
                 file_count += 1
+                current_paths.add(path)
                 if file_count > get_settings().max_repository_files:
                     raise IngestionError("Repository exceeds configured source file limit")
                 raw = blob.data_stream.read(get_settings().max_file_bytes + 1)
                 total_bytes += len(raw)
                 if total_bytes > get_settings().max_total_bytes:
                     raise IngestionError("Repository exceeds configured source byte limit")
-                symbol_count = _store_parse(db, ingestion, path, language, raw)
+                previous_file = previous_files.get(path)
+                blob_hash = hashlib.sha256(raw).hexdigest()
+                if previous_file and previous_file.blob_hash == blob_hash:
+                    symbol_count = _reuse_file(db, ingestion, previous_file)
+                    ingestion.files_reused += 1
+                else:
+                    symbol_count = _store_parse(db, ingestion, path, language, raw)
+                    if symbol_count is not None:
+                        ingestion.files_changed += 1
                 if symbol_count is not None:
                     ingestion.symbols_indexed += symbol_count
                     ingestion.files_indexed += 1
+            ingestion.files_deleted = len(set(previous_files) - current_paths)
             ingestion.commit_hash = commit_hash
             ingestion.state = "succeeded"
             ingestion.completed_at = datetime.now(UTC)

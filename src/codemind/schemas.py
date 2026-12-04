@@ -23,6 +23,13 @@ class IngestionCreate(BaseModel):
     ref: str | None = Field(default=None, max_length=255)
 
 
+class InvestigationCreate(BaseModel):
+    question: str = Field(min_length=3, max_length=2000)
+    intent: Literal["auto", "search", "definition", "callers", "impact"] = "auto"
+    commit: str | None = Field(default=None, min_length=7, max_length=64)
+    max_evidence: int = Field(default=8, ge=1, le=20)
+
+
 class IngestionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -4,7 +4,7 @@
 
 CodeMind is a planned developer infrastructure platform for understanding software repositories: their symbols, dependencies, execution paths, tests, and architecture. Its goal is to help engineers investigate questions and changes with answers grounded in a specific repository commit and verifiable source locations.
 
-> **Project status:** Early implementation. Phases 0–2 are in place: local Git or public GitHub ingestion, Tree-sitter symbol extraction for Python, JavaScript, TypeScript, Go, and Java, and incremental reuse of unchanged files across directly indexed parent commits. The broader retrieval, graph, agent, and patch capabilities remain planned.
+> **Project status:** Early implementation. Foundation, multi-language indexing, lexical/symbol retrieval, bounded graph traversal, and a basic UI are in place. A deterministic investigation slice answers definition, caller, impact, and source questions with commit-pinned citations. Dense search, external search indexes, and model-generated repository Q&A remain planned.
 
 ## Why CodeMind
 
@@ -20,7 +20,7 @@ The system is intended to support:
 - Optional, isolated execution of selected tests for a proposed patch.
 - Reproducible retrieval evaluations and operational observability.
 
-Repository Q&A, architecture analysis, impact analysis, bug investigation, test recommendations, patch proposals, and isolated test execution remain planned capabilities.
+Model-generated repository Q&A, architecture analysis, bug investigation, test recommendations, patch proposals, and isolated test execution remain planned capabilities. The current investigation slice provides deterministic retrieval findings and limited direct-caller impact evidence.
 
 ## Design principles
 
@@ -124,9 +124,14 @@ Patch proposals do not modify the original repository. If patch execution is ena
 | Tree-sitter symbols and syntactic relationships for Python, JavaScript, TypeScript, Go, and Java | Implemented (initial adapters; language-specific coverage varies) |
 | Incremental indexing of directly indexed parent commits | Implemented; unchanged file snapshots are reused and changed/deleted counts are reported |
 | Citation-ready file and symbol source spans | Implemented (initial slice) |
-| PostgreSQL, Qdrant, OpenSearch, and Neo4j integration | Not implemented |
-| Hybrid retrieval and evidence validation | Not implemented |
-| Investigation agent and frontend | Not implemented |
+| PostgreSQL integration | Implemented for canonical repository and index records |
+| Qdrant embeddings, OpenSearch, Neo4j | Not implemented |
+| Lexical source and symbol retrieval with reciprocal-rank fusion | Implemented as an initial database-backed retrieval slice |
+| Citation provenance in retrieval results | Implemented using indexed file, symbol, commit, and line records |
+| Basic repository browser and source search UI | Implemented at `/` |
+| Commit-scoped bounded symbol relationship traversal | Implemented as a PostgreSQL-backed initial graph slice |
+| Bounded deterministic definition, caller, impact, and source investigations | Implemented as an initial evidence-backed slice |
+| Model-generated repository Q&A and broader investigation agent | Not implemented |
 | Sandboxed patch execution | Not implemented |
 | Benchmarks, dashboards, and deployment | Not implemented |
 
@@ -158,7 +163,7 @@ python -m alembic upgrade head
 uvicorn codemind.main:app --reload
 ```
 
-The API is available at `http://127.0.0.1:8000`; interactive API documentation is at `/docs`. Check readiness with `GET /api/v1/health/ready`.
+The app is available at `http://127.0.0.1:8000`; the CodeMind UI is at `/` and interactive API documentation is at `/docs`. Check readiness with `GET /api/v1/health/ready`.
 
 ### Ingest a repository
 
@@ -185,6 +190,12 @@ $env:CODEMIND_ALLOWED_LOCAL_ROOTS = '["C:\\Users\\you\\src"]'
 Then register it with `source_type` set to `local` and `source` set to the absolute repository root. Only Git repository roots within configured allowed roots are accepted. Ingestion supports Python, JavaScript, TypeScript, Go, and Java source files and enforces file-count and byte-size limits. If the directly indexed parent commit is available, unchanged supported files and their extracted records are reused; the other files are parsed again.
 
 Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Its result includes total indexed files/symbols and the reused, changed, and deleted file counts. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
+
+Use the UI to select an indexed repository and search source or symbols. The matching `GET /api/v1/repositories/{repository_id}/search?q=prepare_url` endpoint combines lexical source and symbol-name rankings with reciprocal-rank fusion. Results include the indexed commit, path, line range, and source excerpt; symbol results can also show indexed callers. This first retrieval slice uses database scans and lexical matching. It does not generate natural-language answers, use embeddings, or search across Qdrant/OpenSearch.
+
+Symbol results also offer **Explore relationships**. The `GET /api/v1/repositories/{repository_id}/symbols/{symbol_id}/graph` endpoint walks incoming and outgoing indexed relationships within that symbol's exact commit snapshot. Traversal is capped at three hops, 100 nodes, and 2,000 edges. Relationship evidence includes its source path, line, confidence, and parser evidence. Neo4j-backed graph storage and visualization remain future work.
+
+Use **Ask CodeMind** to run a bounded investigation over the latest successful indexed commit (or use `POST /api/v1/repositories/{repository_id}/investigations` with a question, optional intent, commit prefix, and evidence limit). The workflow returns a concise deterministic result plus cited source spans. Caller and impact questions use indexed direct-call edges. It abstains when no evidence matches and labels limitations. It does not use an LLM, so broad architecture or bug questions return relevant evidence rather than a generated explanation.
 
 ### Docker Compose
 
@@ -223,8 +234,11 @@ The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the inte
 | `POST` | `/api/v1/repositories/{id}/ingestions` | Queue indexing for a ref or commit |
 | `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed/reused/changed/deleted counts |
 | `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
+| `GET` | `/api/v1/repositories/{id}/search?q=...` | Search indexed source and symbols with commit-pinned evidence |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}` | Read a symbol and its extracted relationships |
 | `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/callers` | Find indexed same-repository call sites for a symbol |
+| `GET` | `/api/v1/repositories/{id}/symbols/{symbol_id}/graph` | Traverse bounded, commit-scoped relationships around a symbol |
+| `POST` | `/api/v1/repositories/{id}/investigations` | Run a bounded, commit-pinned evidence investigation |
 | `GET` | `/api/v1/repositories/{id}/files/{file_id}` | Read exact stored source for the indexed commit |
 
 ## Development checks

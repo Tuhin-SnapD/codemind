@@ -1,8 +1,11 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
+import re
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from fastapi.responses import HTMLResponse
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from codemind.db import Base, SessionLocal, engine, get_db
 from codemind.ingestion import IngestionError, ingest_repository
@@ -11,6 +14,7 @@ from codemind.schemas import (
     CallerRead,
     IngestionCreate,
     IngestionRead,
+    InvestigationCreate,
     RelationshipRead,
     RepositoryCreate,
     RepositoryRead,
@@ -30,6 +34,14 @@ app = FastAPI(
     description="Commit-aware repository ingestion and Python symbol intelligence.",
     lifespan=lifespan,
 )
+
+_WEB_DIR = Path(__file__).with_name("web")
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def home():
+    return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/v1/health/live", tags=["health"])
@@ -153,6 +165,305 @@ def search_symbols(
     ]
 
 
+@app.get("/api/v1/repositories/{repository_id}/search", tags=["retrieval"])
+def search_code(
+    repository_id: str,
+    q: str = Query(min_length=2, max_length=512),
+    commit: str | None = Query(default=None, min_length=7, max_length=64),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """Search indexed source and symbols, returning commit-pinned source evidence."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    query_terms = list(dict.fromkeys(token.lower() for token in _TOKEN_RE.findall(q)))
+    if not query_terms:
+        return {"query": q, "results": []}
+
+    base = (
+        select(SourceFile, Ingestion)
+        .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
+        .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+    )
+    if commit:
+        base = base.where(Ingestion.commit_hash.startswith(commit))
+    file_rows = db.execute(base).all()
+    if not file_rows:
+        return {"query": q, "results": []}
+
+    # Build separate lexical-file and symbol-name rankings, then fuse their ranks.
+    # This keeps search useful on SQLite and Postgres without external services.
+    lexical = []
+    for source_file, ingestion in file_rows:
+        content = source_file.content.lower()
+        path = source_file.path.lower()
+        score = sum(content.count(term) + 2 * path.count(term) for term in query_terms)
+        if score:
+            lines = source_file.content.splitlines()
+            matching = [
+                index for index, line in enumerate(lines)
+                if any(term in line.lower() for term in query_terms)
+            ]
+            if matching:
+                start = max(0, matching[0] - 2)
+                end = min(len(lines), matching[0] + 4)
+                lexical.append((score, source_file, ingestion, start + 1, end, "\n".join(lines[start:end])))
+    lexical.sort(key=lambda item: (-item[0], item[1].path))
+
+    symbol_statement = (
+        select(Symbol, SourceFile, Ingestion)
+        .join(SourceFile, Symbol.file_id == SourceFile.id)
+        .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
+        .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+    )
+    if commit:
+        symbol_statement = symbol_statement.where(Ingestion.commit_hash.startswith(commit))
+    symbol_rows = db.execute(symbol_statement).all()
+    symbols = []
+    for symbol, source_file, ingestion in symbol_rows:
+        name = f"{symbol.name} {symbol.qualified_name}".lower()
+        score = sum(3 * name.count(term) + symbol.source.lower().count(term) for term in query_terms)
+        if score:
+            symbols.append((score, symbol, source_file, ingestion))
+    symbols.sort(key=lambda item: (-item[0], item[2].path, item[1].start_line))
+
+    fused: dict[tuple[str, str], dict] = {}
+    for rank, (_, source_file, ingestion, start, end, excerpt) in enumerate(lexical[:200], 1):
+        key = (source_file.id, "file")
+        fused[key] = {
+            "score": 1 / (60 + rank),
+            "kind": "file",
+            "path": source_file.path,
+            "commit_hash": ingestion.commit_hash,
+            "start_line": start,
+            "end_line": end,
+            "source": excerpt,
+        }
+    for rank, (_, symbol, source_file, ingestion) in enumerate(symbols[:200], 1):
+        key = (symbol.id, "symbol")
+        result = fused.setdefault(key, {
+            "score": 0,
+            "kind": "symbol",
+            "symbol_id": symbol.id,
+            "name": symbol.qualified_name,
+            "symbol_name": symbol.name,
+            "symbol_kind": symbol.kind,
+            "path": source_file.path,
+            "commit_hash": ingestion.commit_hash,
+            "start_line": symbol.start_line,
+            "end_line": symbol.end_line,
+            "source": symbol.source,
+        })
+        result["score"] += 1 / (60 + rank)
+
+    results = sorted(fused.values(), key=lambda item: (-item["score"], item["path"]))[:limit]
+    return {"query": q, "results": results}
+
+
+@app.post("/api/v1/repositories/{repository_id}/investigations", tags=["investigations"])
+def investigate_repository(
+    repository_id: str,
+    body: InvestigationCreate,
+    db: Session = Depends(get_db),
+):
+    """Run a bounded, commit-pinned evidence investigation without model-generated claims."""
+    repository = db.get(Repository, repository_id)
+    if repository is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    ingestion_statement = select(Ingestion).where(
+        Ingestion.repository_id == repository_id,
+        Ingestion.state == "succeeded",
+        Ingestion.commit_hash.is_not(None),
+    )
+    if body.commit:
+        ingestion_statement = ingestion_statement.where(Ingestion.commit_hash.startswith(body.commit))
+    else:
+        ingestion_statement = ingestion_statement.order_by(
+            Ingestion.completed_at.desc(), Ingestion.created_at.desc()
+        )
+    ingestions = list(db.scalars(ingestion_statement.limit(2)))
+    if not ingestions:
+        raise HTTPException(status_code=409, detail="Repository has no successful indexed commit")
+    if body.commit and len(ingestions) > 1:
+        raise HTTPException(status_code=422, detail="Commit prefix is ambiguous")
+
+    ingestion = ingestions[0]
+    hits = search_code(
+        repository_id,
+        q=body.question,
+        commit=ingestion.commit_hash,
+        limit=body.max_evidence,
+        db=db,
+    )["results"]
+    question_lower = body.question.lower()
+    if body.intent == "auto":
+        if any(word in question_lower for word in ("caller", "calls", "calling", "used by", "who uses")):
+            intent = "callers"
+        elif any(word in question_lower for word in ("impact", "change", "modify", "break", "affect")):
+            intent = "impact"
+        elif any(word in question_lower for word in ("define", "definition", "where is", "what is")):
+            intent = "definition"
+        else:
+            intent = "search"
+    else:
+        intent = body.intent
+
+    citations = []
+    limitations = [
+        "This deterministic investigation does not generate or paraphrase a model answer.",
+        "Relationship coverage is limited to the indexed parser and resolver evidence for this commit.",
+    ]
+    query_terms = [token.lower() for token in _TOKEN_RE.findall(body.question)]
+    symbol_hits = [hit for hit in hits if hit.get("symbol_id")]
+
+    def symbol_match_score(hit):
+        symbol_name = hit.get("symbol_name", "").lower()
+        qualified_name = hit.get("name", "").lower()
+        searchable_name = f"{symbol_name} {qualified_name}"
+        exact = sum(term in {symbol_name, qualified_name} for term in query_terms)
+        overlap = sum(term in searchable_name for term in query_terms)
+        is_non_module = hit.get("symbol_kind") != "module"
+        return exact, overlap, is_non_module, hit.get("score", 0)
+
+    target = None
+    for term in reversed(query_terms):
+        if len(term) < 3:
+            continue
+        exact_symbol = db.execute(
+            select(Symbol, SourceFile)
+            .join(SourceFile, Symbol.file_id == SourceFile.id)
+            .where(
+                SourceFile.ingestion_id == ingestion.id,
+                or_(
+                    func.lower(Symbol.name) == term,
+                    func.lower(Symbol.qualified_name) == term,
+                ),
+            )
+            .order_by(Symbol.start_line)
+            .limit(1)
+        ).first()
+        if exact_symbol:
+            symbol, source_file = exact_symbol
+            target = {
+                "kind": "symbol",
+                "symbol_id": symbol.id,
+                "name": symbol.qualified_name,
+                "symbol_name": symbol.name,
+                "symbol_kind": symbol.kind,
+                "path": source_file.path,
+                "commit_hash": ingestion.commit_hash,
+                "start_line": symbol.start_line,
+                "end_line": symbol.end_line,
+                "source": symbol.source,
+                "score": 1.0,
+            }
+            break
+
+    matched_symbols = [hit for hit in symbol_hits if symbol_match_score(hit)[:2] != (0, 0)]
+    if target is None and matched_symbols:
+        target = max(matched_symbols, key=symbol_match_score)
+    if target is None and intent == "definition" and symbol_hits:
+        target = symbol_hits[0]
+    if target and not any(hit.get("symbol_id") == target["symbol_id"] for hit in hits):
+        hits.insert(0, target)
+    if intent in {"callers", "impact"} and target:
+        caller_rows = get_callers(repository_id, target["symbol_id"], limit=100, db=db)
+        for caller in caller_rows[: body.max_evidence]:
+            if caller.commit_hash != ingestion.commit_hash:
+                continue
+            citations.append(
+                {
+                    "title": caller.qualified_name,
+                    "path": caller.path,
+                    "commit_hash": caller.commit_hash,
+                    "start_line": caller.call_start_line,
+                    "end_line": caller.call_end_line,
+                    "source": caller.evidence,
+                    "confidence": caller.confidence,
+                    "kind": "CALLS",
+                }
+            )
+        if intent == "impact":
+            answer = (
+                f"Found {len(citations)} indexed direct caller(s) of {target['name']} in "
+                f"commit {ingestion.commit_hash[:12]}. These are potential first-hop impact "
+                "candidates, not a complete change-impact analysis."
+            )
+            limitations.append("Dynamic dispatch and cross-file unresolved calls may be missing.")
+        else:
+            answer = (
+                f"Found {len(citations)} indexed direct caller(s) of {target['name']} in "
+                f"commit {ingestion.commit_hash[:12]}."
+            )
+    elif intent in {"callers", "impact"}:
+        limitations.append(
+            "No target symbol could be resolved from the question; returned ranked source evidence instead."
+        )
+        for hit in hits:
+            if not hit.get("path") or hit.get("commit_hash") != ingestion.commit_hash:
+                continue
+            citations.append(
+                {
+                    "title": hit.get("name") or hit["path"],
+                    "path": hit["path"],
+                    "commit_hash": hit["commit_hash"],
+                    "start_line": hit["start_line"],
+                    "end_line": hit["end_line"],
+                    "source": hit["source"],
+                    "confidence": "retrieval_match",
+                    "kind": hit["kind"],
+                }
+            )
+        answer = (
+            f"I couldn't resolve a target symbol for this {intent} question in commit "
+            f"{ingestion.commit_hash[:12]}."
+        )
+    else:
+        for hit in hits:
+            if not hit.get("path") or not hit.get("commit_hash") or not hit.get("start_line"):
+                continue
+            citations.append(
+                {
+                    "title": hit.get("name") or hit["path"],
+                    "path": hit["path"],
+                    "commit_hash": hit["commit_hash"],
+                    "start_line": hit["start_line"],
+                    "end_line": hit["end_line"],
+                    "source": hit["source"],
+                    "confidence": "retrieval_match",
+                    "kind": hit["kind"],
+                }
+            )
+        if not citations:
+            answer = (
+                f"I couldn't find supporting indexed source for this question in commit "
+                f"{ingestion.commit_hash[:12]}."
+            )
+        elif intent == "definition" and target:
+            answer = (
+                f"The strongest indexed definition match is {target['name']} at "
+                f"{target['path']}:{target['start_line']}–{target['end_line']} in "
+                f"commit {ingestion.commit_hash[:12]}."
+            )
+        else:
+            answer = (
+                f"Found {len(citations)} relevant indexed source match(es) in commit "
+                f"{ingestion.commit_hash[:12]}. Review the cited source spans below."
+            )
+
+    return {
+        "repository_id": repository_id,
+        "question": body.question,
+        "intent": intent,
+        "commit_hash": ingestion.commit_hash,
+        "answer": answer,
+        "findings": citations,
+        "limitations": limitations,
+    }
+
+
 @app.get("/api/v1/repositories/{repository_id}/symbols/{symbol_id}", tags=["symbols"])
 def get_symbol(repository_id: str, symbol_id: str, db: Session = Depends(get_db)):
     row = db.execute(
@@ -183,6 +494,137 @@ def get_symbol(repository_id: str, symbol_id: str, db: Session = Depends(get_db)
         "relationships": [
             RelationshipRead.model_validate(edge).model_dump() for edge in relationships
         ],
+    }
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/symbols/{symbol_id}/graph",
+    tags=["graph"],
+)
+def get_symbol_graph(
+    repository_id: str,
+    symbol_id: str,
+    depth: int = Query(default=2, ge=1, le=3),
+    max_nodes: int = Query(default=40, ge=2, le=100),
+    db: Session = Depends(get_db),
+):
+    """Traverse indexed relationships around a symbol within its exact commit snapshot."""
+    root = db.execute(
+        select(Symbol, SourceFile, Ingestion)
+        .join(SourceFile, Symbol.file_id == SourceFile.id)
+        .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
+        .where(
+            Symbol.id == symbol_id,
+            Ingestion.repository_id == repository_id,
+            Ingestion.state == "succeeded",
+        )
+    ).first()
+    if root is None:
+        raise HTTPException(status_code=404, detail="Symbol not found")
+
+    root_symbol, root_file, ingestion = root
+    nodes = {
+        root_symbol.id: {
+            "id": root_symbol.id,
+            "name": root_symbol.qualified_name,
+            "kind": root_symbol.kind,
+            "path": root_file.path,
+            "language": root_symbol.language,
+            "start_line": root_symbol.start_line,
+            "end_line": root_symbol.end_line,
+            "source": root_symbol.source,
+        }
+    }
+    edges = {}
+    visited = {root_symbol.id}
+    frontier = {root_symbol.id}
+    truncated = False
+
+    for _ in range(depth):
+        if not frontier:
+            break
+        remaining_edges = 2000 - len(edges)
+        if remaining_edges <= 0:
+            truncated = True
+            break
+        source_alias = aliased(Symbol)
+        source_file_alias = aliased(SourceFile)
+        target_alias = aliased(Symbol)
+        target_file_alias = aliased(SourceFile)
+        rows = db.execute(
+            select(
+                Relationship,
+                source_alias,
+                source_file_alias,
+                target_alias,
+                target_file_alias,
+            )
+            .join(source_alias, Relationship.source_symbol_id == source_alias.id)
+            .join(source_file_alias, source_alias.file_id == source_file_alias.id)
+            .outerjoin(target_alias, Relationship.target_symbol_id == target_alias.id)
+            .outerjoin(target_file_alias, target_alias.file_id == target_file_alias.id)
+            .where(
+                Relationship.ingestion_id == ingestion.id,
+                or_(
+                    Relationship.source_symbol_id.in_(frontier),
+                    Relationship.target_symbol_id.in_(frontier),
+                ),
+            )
+            .limit(remaining_edges + 1)
+        ).all()
+        if len(rows) > remaining_edges:
+            truncated = True
+            rows = rows[:remaining_edges]
+
+        next_frontier = set()
+        for edge, source, source_file, target, target_file in rows:
+            edge_key = edge.id
+            if edge_key not in edges:
+                edges[edge_key] = {
+                    "id": edge.id,
+                    "source_symbol_id": source.id,
+                    "target_symbol_id": target.id if target else None,
+                    "kind": edge.kind,
+                    "confidence": edge.confidence,
+                    "path": source_file.path,
+                    "start_line": edge.start_line,
+                    "end_line": edge.end_line,
+                    "evidence": edge.evidence,
+                }
+
+            for linked, linked_file in ((source, source_file), (target, target_file)):
+                if linked is None:
+                    continue
+                if linked.id not in nodes and len(nodes) >= max_nodes:
+                    truncated = True
+                    continue
+                nodes.setdefault(
+                    linked.id,
+                    {
+                        "id": linked.id,
+                        "name": linked.qualified_name,
+                        "kind": linked.kind,
+                        "path": linked_file.path,
+                        "language": linked.language,
+                        "start_line": linked.start_line,
+                        "end_line": linked.end_line,
+                        "source": linked.source,
+                    },
+                )
+                if linked.id not in visited:
+                    next_frontier.add(linked.id)
+
+        visited.update(frontier)
+        frontier = next_frontier - visited
+
+    return {
+        "repository_id": repository_id,
+        "commit_hash": ingestion.commit_hash,
+        "root_symbol_id": root_symbol.id,
+        "depth": depth,
+        "truncated": truncated or len(edges) >= 2000,
+        "nodes": list(nodes.values()),
+        "edges": list(edges.values()),
     }
 
 

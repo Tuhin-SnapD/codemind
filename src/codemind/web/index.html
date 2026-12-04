@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeMind</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; background: #0b1020; color: #e8edf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { border-bottom: 1px solid #273149; padding: 18px max(24px, calc((100vw - 1120px)/2)); display:flex; align-items:center; justify-content:space-between; }
+    header strong { font-size: 19px; letter-spacing: .02em; } header span { color:#91a0bd; font-size:13px; }
+    main { max-width: 1120px; margin: 36px auto; padding: 0 24px; }
+    h1 { font-size: clamp(28px, 4vw, 42px); line-height:1.15; margin: 0 0 10px; letter-spacing:-.04em; }
+    .sub { color:#a1aec7; margin:0 0 28px; }
+    .panel { border:1px solid #273149; background:#11192b; border-radius:14px; padding:20px; margin:18px 0; }
+    .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    input, select, button { font:inherit; border-radius:8px; border:1px solid #35415b; background:#0b1221; color:#e8edf8; padding:11px 13px; }
+    input { min-width:0; flex:1; } select { min-width:190px; } button { cursor:pointer; background:#7c9cff; border-color:#7c9cff; color:#0b1020; font-weight:700; } button.secondary { background:#202c43; border-color:#35415b; color:#dce6fa; }
+    button:disabled { opacity:.55; cursor:wait; }
+    details { margin-top:15px; color:#a1aec7; } details summary { cursor:pointer; }
+    #status { color:#a1aec7; min-height:24px; margin:12px 2px; }
+    #results { display:grid; gap:12px; }
+    article { border:1px solid #273149; border-radius:12px; background:#11192b; padding:16px 18px; }
+    .meta { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; color:#9eacc5; font-size:13px; }
+    .badge { border-radius:99px; padding:2px 9px; background:#20314f; color:#bcd0ff; text-transform:uppercase; font-size:11px; font-weight:700; }
+    article h2 { font-size:17px; margin:10px 0 2px; overflow-wrap:anywhere; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; color:#d5def0; background:#0a0f1c; border-radius:8px; padding:13px; overflow:auto; font:13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; margin:12px 0 0; }
+    .caller { margin-top:10px; padding:12px; background:#0a0f1c; border-radius:8px; color:#c2cde1; }
+    .graph-result { margin-top:10px; padding:12px; background:#0a0f1c; border-radius:8px; color:#c2cde1; }
+    .graph-result > div + div { border-top:1px solid #273149; margin-top:9px; padding-top:9px; }
+    .answer { font-size:17px; color:#e8edf8; margin:0 0 14px; }
+    .muted { color:#8796b1; }
+    @media(max-width:650px) { main { margin-top:25px; } .row > input { flex-basis:100%; } .row select { flex:1; } }
+  </style>
+</head>
+<body>
+  <header><strong>◈ CodeMind</strong><span>Commit aware code intelligence</span></header>
+  <main>
+    <h1>Explore your codebase</h1>
+    <p class="sub">Ask a repository question or search indexed code. Answers are pinned to a commit and backed by source citations.</p>
+    <section class="panel">
+      <div class="row">
+        <select id="repository" aria-label="Repository"><option value="">Loading repositories…</option></select>
+        <input id="query" placeholder="Ask a question or search code and symbols…" aria-label="Question or search query">
+        <button id="ask">Ask CodeMind</button>
+        <button id="search">Search</button>
+      </div>
+      <div id="status" role="status"></div>
+      <section id="investigation" class="panel" hidden aria-live="polite"></section>
+      <details>
+        <summary>Add a repository</summary>
+        <div class="row" style="margin-top:13px">
+          <input id="repoName" placeholder="Display name">
+          <select id="sourceType" aria-label="Source type"><option value="github">Public GitHub</option><option value="local">Local mounted repository</option></select>
+          <input id="source" placeholder="https://github.com/owner/repo or mounted path">
+          <input id="ref" placeholder="Branch or tag (default branch)">
+          <button class="secondary" id="addRepo">Add and index</button>
+        </div>
+      </details>
+    </section>
+    <section id="results" aria-live="polite"></section>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    const api = '/api/v1';
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
+      return data;
+    }
+    function setStatus(message) { $('status').textContent = message; }
+    async function loadRepositories(selectId) {
+      const repos = await request(`${api}/repositories`);
+      const select = $('repository');
+      select.replaceChildren();
+      if (!repos.length) {
+        select.add(new Option('No repositories yet', ''));
+        setStatus('Add a repository to start exploring.');
+        return;
+      }
+      repos.forEach(repo => select.add(new Option(repo.name, repo.id)));
+      if (selectId) select.value = selectId;
+      setStatus(`${repos.length} repositor${repos.length === 1 ? 'y' : 'ies'} available`);
+    }
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    }
+    async function search() {
+      const repo = $('repository').value, q = $('query').value.trim();
+      if (!repo || q.length < 2) { setStatus('Choose a repository and enter at least two characters.'); return; }
+      $('search').disabled = true; $('results').replaceChildren(); setStatus('Searching indexed source…');
+      try {
+        const data = await request(`${api}/repositories/${repo}/search?q=${encodeURIComponent(q)}`);
+        setStatus(`${data.results.length} evidence result${data.results.length === 1 ? '' : 's'} for “${q}”`);
+        if (!data.results.length) { $('results').innerHTML = '<article class="muted">No matching indexed source found.</article>'; return; }
+        data.results.forEach((hit, index) => {
+          const card = document.createElement('article');
+          card.innerHTML = `<div class="meta"><span class="badge">${escapeHtml(hit.kind)}</span><span>${escapeHtml(hit.path)}:${hit.start_line}–${hit.end_line}</span><span>commit ${escapeHtml(hit.commit_hash.slice(0,12))}</span></div><h2>${escapeHtml(hit.name || hit.path)}</h2><pre>${escapeHtml(hit.source)}</pre>${hit.symbol_id ? `<button class="secondary callers" data-symbol="${escapeHtml(hit.symbol_id)}">Show callers</button><div class="caller" hidden></div><button class="secondary graph-button" data-symbol="${escapeHtml(hit.symbol_id)}">Explore relationships</button><div class="graph-result" hidden></div>` : ''}`;
+          if (hit.symbol_id) {
+            const button = card.querySelector('.callers'), callers = card.querySelector('.caller');
+            button.addEventListener('click', async () => {
+              button.disabled = true;
+              try {
+                const rows = await request(`${api}/repositories/${repo}/symbols/${hit.symbol_id}/callers`);
+                callers.hidden = false;
+                callers.innerHTML = rows.length ? rows.map(row => `<div>${escapeHtml(row.name)} — ${escapeHtml(row.path)}:${row.call_start_line} <span class="muted">(${escapeHtml(row.confidence)}; ${escapeHtml(row.evidence)})</span></div>`).join('') : 'No indexed callers found.';
+              } catch (error) { callers.hidden = false; callers.textContent = error.message; }
+              finally { button.disabled = false; }
+            });
+            const graphButton = card.querySelector('.graph-button'), graphPanel = card.querySelector('.graph-result');
+            graphButton.addEventListener('click', async () => {
+              graphButton.disabled = true;
+              try {
+                const graph = await request(`${api}/repositories/${repo}/symbols/${hit.symbol_id}/graph?depth=2&max_nodes=40`);
+                const byId = Object.fromEntries(graph.nodes.map(node => [node.id, node]));
+                graphPanel.hidden = false;
+                const rows = graph.edges.map(edge => {
+                  const source = byId[edge.source_symbol_id]?.name || 'Unknown symbol';
+                  const target = edge.target_symbol_id ? (byId[edge.target_symbol_id]?.name || 'Outside result limit') : 'Unresolved target';
+                  return `<div><strong>${escapeHtml(source)} → ${escapeHtml(target)}</strong><br><span class="muted">${escapeHtml(edge.kind)} · ${escapeHtml(edge.path)}:${edge.start_line} · ${escapeHtml(edge.confidence)} · ${escapeHtml(edge.evidence)}</span></div>`;
+                });
+                graphPanel.innerHTML = rows.length ? `${graph.truncated ? '<p class="muted">Traversal capped at 40 symbols or 2,000 edges.</p>' : ''}${rows.join('')}` : 'No indexed relationships within two hops.';
+              } catch (error) { graphPanel.hidden = false; graphPanel.textContent = error.message; }
+              finally { graphButton.disabled = false; }
+            });
+          }
+          $('results').append(card);
+        });
+      } catch (error) { setStatus(error.message); }
+      finally { $('search').disabled = false; }
+    }
+    async function investigate() {
+      const repo = $('repository').value, question = $('query').value.trim();
+      if (!repo || question.length < 3) { setStatus('Choose a repository and enter a question of at least three characters.'); return; }
+      const button = $('ask'), panel = $('investigation');
+      button.disabled = true; panel.hidden = true; setStatus('Investigating the latest indexed commit…');
+      try {
+        const result = await request(`${api}/repositories/${repo}/investigations`, {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({question, max_evidence:8})
+        });
+        panel.hidden = false;
+        const findings = result.findings.map(finding => `<article><div class="meta"><span class="badge">${escapeHtml(finding.kind)}</span><span>${escapeHtml(finding.path)}:${finding.start_line}–${finding.end_line}</span><span>commit ${escapeHtml(finding.commit_hash.slice(0,12))}</span><span>${escapeHtml(finding.confidence)}</span></div><h2>${escapeHtml(finding.title)}</h2><pre>${escapeHtml(finding.source)}</pre></article>`).join('');
+        const limitations = result.limitations.map(item => `<li>${escapeHtml(item)}</li>`).join('');
+        panel.innerHTML = `<div class="meta"><span class="badge">${escapeHtml(result.intent)}</span><span>commit ${escapeHtml(result.commit_hash.slice(0,12))}</span></div><p class="answer">${escapeHtml(result.answer)}</p>${findings || '<p class="muted">No citations found.</p>'}<details><summary>Scope and limitations</summary><ul>${limitations}</ul></details>`;
+        setStatus('Investigation complete. Findings are scoped to the displayed commit.');
+      } catch (error) { panel.hidden = false; panel.textContent = error.message; setStatus('Investigation could not be completed.'); }
+      finally { button.disabled = false; }
+    }
+    $('ask').addEventListener('click', investigate);
+    $('search').addEventListener('click', search);
+    $('query').addEventListener('keydown', event => { if (event.key === 'Enter') investigate(); });
+    $('repository').addEventListener('change', () => { $('results').replaceChildren(); $('investigation').hidden = true; });
+    $('addRepo').addEventListener('click', async () => {
+      const button = $('addRepo'); button.disabled = true;
+      try {
+        const repo = await request(`${api}/repositories`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:$('repoName').value.trim(), source_type:$('sourceType').value, source:$('source').value.trim()})});
+        const job = await request(`${api}/repositories/${repo.id}/ingestions`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ref:$('ref').value.trim() || null})});
+        setStatus('Indexing repository…');
+        let current = job;
+        while (current.state === 'queued' || current.state === 'running') {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          current = await request(`${api}/ingestions/${job.id}`);
+        }
+        if (current.state !== 'succeeded') throw new Error(current.error || 'Indexing failed.');
+        await loadRepositories(repo.id);
+        setStatus(`Indexed ${current.files_indexed} files and ${current.symbols_indexed} symbols. Search is ready.`);
+        document.querySelector('details').open = false;
+      } catch (error) { setStatus(error.message); }
+      finally { button.disabled = false; }
+    });
+    loadRepositories().catch(error => setStatus(error.message));
+  </script>
+</body>
+</html>

@@ -125,7 +125,9 @@ Patch proposals do not modify the original repository. If patch execution is ena
 | Incremental indexing of directly indexed parent commits | Implemented; unchanged file snapshots are reused and changed/deleted counts are reported |
 | Citation-ready file and symbol source spans | Implemented (initial slice) |
 | PostgreSQL integration | Implemented for canonical repository and index records |
-| Qdrant embeddings, OpenSearch, Neo4j | Not implemented |
+| OpenSearch BM25 indexing and retrieval | Implemented as an optional, commit-filtered channel |
+| Qdrant dense retrieval with Ollama embeddings | Implemented as an optional channel; requires a reachable embedding model |
+| Neo4j graph storage and traversal | Implemented for bounded, commit-scoped resolved/unresolved relationship traversal, with PostgreSQL fallback |
 | Lexical source and symbol retrieval with reciprocal-rank fusion | Implemented as an initial database-backed retrieval slice |
 | Citation provenance in retrieval results | Implemented using indexed file, symbol, commit, and line records |
 | Basic repository browser and source search UI | Implemented at `/` |
@@ -191,9 +193,9 @@ Then register it with `source_type` set to `local` and `source` set to the absol
 
 Poll `GET /api/v1/ingestions/{ingestion_id}` until the job is `succeeded` or `failed`. Its result includes total indexed files/symbols and the reused, changed, and deleted file counts. Search symbols at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt. The ingestion job endpoint currently uses FastAPI in-process background work; queued work is not durable across API process restarts. Use this initial profile for development, not as a production deployment.
 
-Use the UI to select an indexed repository and search source or symbols. The matching `GET /api/v1/repositories/{repository_id}/search?q=prepare_url` endpoint combines lexical source and symbol-name rankings with reciprocal-rank fusion. Results include the indexed commit, path, line range, and source excerpt; symbol results can also show indexed callers. This first retrieval slice uses database scans and lexical matching. It does not generate natural-language answers, use embeddings, or search across Qdrant/OpenSearch.
+Use the UI to select an indexed repository and search source or symbols. The matching `GET /api/v1/repositories/{repository_id}/search?q=prepare_url` endpoint combines database-backed lexical and symbol rankings with optional OpenSearch BM25 and Qdrant dense rankings using reciprocal-rank fusion. Results are pinned to one commit and include path, line range, and source excerpt; symbol results can also show indexed callers. OpenSearch indexing runs after ingestion. Dense indexing uses Ollama's `/api/embed` endpoint with the configured model; if Ollama is unavailable, lexical search stays available and the dense channel reports unavailable. Use **Rebuild search indexes** to backfill configured indexes for commits already in CodeMind.
 
-Symbol results also offer **Explore relationships**. The `GET /api/v1/repositories/{repository_id}/symbols/{symbol_id}/graph` endpoint walks incoming and outgoing indexed relationships within that symbol's exact commit snapshot. Traversal is capped at three hops, 100 nodes, and 2,000 edges. Relationship evidence includes its source path, line, confidence, and parser evidence. Neo4j-backed graph storage and visualization remain future work.
+Symbol results also offer **Explore relationships**. The `GET /api/v1/repositories/{repository_id}/symbols/{symbol_id}/graph` endpoint walks incoming and outgoing indexed relationships within that symbol's exact commit snapshot. Traversal is capped at three hops, 100 nodes, and 2,000 edges. Relationship evidence includes its source path, line, confidence, and parser evidence. Neo4j backs the bounded traversal with PostgreSQL fallback; an interactive graph canvas remains future work.
 
 Use **Ask CodeMind** to run a bounded investigation over the latest successful indexed commit (or use `POST /api/v1/repositories/{repository_id}/investigations` with a question, optional intent, commit prefix, and evidence limit). The workflow returns a concise deterministic result plus cited source spans. Caller and impact questions use indexed direct-call edges. It abstains when no evidence matches and labels limitations. It does not use an LLM, so broad architecture or bug questions return relevant evidence rather than a generated explanation.
 
@@ -205,9 +207,13 @@ $env:CODEMIND_PORT = "18000" # Optional: use another free host port.
 docker compose up --build
 ```
 
-Compose starts the API and PostgreSQL, binds service ports to localhost, and mounts `./repositories` read-only into the API container. The container default database password is for local development only. Set `POSTGRES_PASSWORD` before using a shared environment. GitHub URL ingestion works without a repository mount; local ingestion is restricted to the mounted directory.
+Compose starts the API, PostgreSQL, OpenSearch, Qdrant, and Neo4j, binds host ports to localhost, and mounts `./repositories` read-only into the API container. The default database passwords are for local development only. Set `POSTGRES_PASSWORD` and `NEO4J_PASSWORD` before using a shared environment. GitHub URL ingestion works without a repository mount; local ingestion is restricted to the mounted directory.
 
-Set `CODEMIND_PORT` and `POSTGRES_PORT` to change host ports if the defaults are already occupied. The sample Compose stack is a development profile: it has no OIDC configuration, TLS termination, backup policy, or durable ingestion queue.
+The lexical OpenSearch channel works without a model. To enable dense vectors, run Ollama on the host, pull the `embeddinggemma` model (`ollama pull embeddinggemma`), and set `CODEMIND_OLLAMA_URL=http://host.docker.internal:11434` in the Compose `.env` file. Then restart the API and use **Rebuild search indexes** for existing repositories. The app reports `waiting_for_ollama` until it can embed source and query text.
+
+Neo4j receives one `CodeSnapshot` per successful ingestion, `CodeSymbol` nodes with source locations, resolved `CODE_RELATIONSHIP` edges with confidence/evidence, and `UnresolvedCodeReference` nodes for unresolved edges. Ingestion writes this projection automatically; **Rebuild search indexes** also rebuilds graph snapshots for existing commits. The graph endpoint reads bounded neighbors from Neo4j and looks up exact source excerpts in PostgreSQL; it falls back to PostgreSQL traversal if Neo4j is unavailable. A visual graph canvas remains outstanding.
+
+Set `CODEMIND_PORT`, `POSTGRES_PORT`, `OPENSEARCH_PORT`, `QDRANT_PORT`, and `NEO4J_PORT` to change host ports if the defaults are already occupied. The sample Compose stack is a development profile: it has no OIDC configuration, TLS termination, backup policy, or durable ingestion queue.
 
 ### Configuration
 
@@ -220,6 +226,11 @@ Settings use the `CODEMIND_` prefix and can be provided through environment vari
 | `CODEMIND_MAX_REPOSITORY_FILES` | `20000` | Upper bound on supported source blobs inspected per ingestion |
 | `CODEMIND_MAX_FILE_BYTES` | `1000000` | Maximum source blob size accepted for parsing |
 | `CODEMIND_MAX_TOTAL_BYTES` | `50000000` | Maximum cumulative supported-source bytes per ingestion |
+| `CODEMIND_OPENSEARCH_URL` | empty | OpenSearch REST endpoint; Compose sets its internal service URL |
+| `CODEMIND_QDRANT_URL` | empty | Qdrant REST endpoint; Compose sets its internal service URL |
+| `CODEMIND_OLLAMA_URL` | empty | Ollama embedding API; optional, Compose can reach a host service through `host.docker.internal` |
+| `CODEMIND_EMBEDDING_MODEL` | `embeddinggemma` | Ollama embedding model name |
+| `CODEMIND_RETRIEVAL_TIMEOUT_SECONDS` | `5` | Timeout for derived-index and embedding requests |
 
 ### Initial API surface
 
@@ -232,6 +243,7 @@ The complete OpenAPI schema is served by FastAPI at `/openapi.json` and the inte
 | `POST` | `/api/v1/repositories` | Register a public GitHub URL or configured local repository |
 | `GET` | `/api/v1/repositories` | List registered repositories |
 | `POST` | `/api/v1/repositories/{id}/ingestions` | Queue indexing for a ref or commit |
+| `POST` | `/api/v1/repositories/{id}/reindex` | Backfill configured derived indexes for successful commits |
 | `GET` | `/api/v1/ingestions/{id}` | Read ingestion state, commit, and indexed/reused/changed/deleted counts |
 | `GET` | `/api/v1/repositories/{id}/symbols` | Search symbols by qualified name, kind, and commit |
 | `GET` | `/api/v1/repositories/{id}/search?q=...` | Search indexed source and symbols with commit-pinned evidence |

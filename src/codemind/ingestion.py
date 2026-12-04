@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from codemind.codeintel import SUPPORTED_EXTENSIONS, parse_source
 from codemind.codeintel.python import ParseResult
+from codemind.codeintel.resolver import resolve_cross_file_relationships
 from codemind.config import get_settings
 from codemind.models import (
     Ingestion,
@@ -169,13 +170,17 @@ def _reuse_file(db: Session, ingestion: Ingestion, previous: SourceFile) -> int:
             RelationshipRow.source_symbol_id.in_(symbol_id_map.keys()),
         )
     ):
+        mapped_target = symbol_id_map.get(previous_edge.target_symbol_id or "")
+        confidence = previous_edge.confidence
+        if mapped_target is None and previous_edge.target_symbol_id is not None:
+            confidence = "parser_confirmed" if previous_edge.kind == "IMPORTS" else "unresolved"
         db.add(
             RelationshipRow(
                 ingestion_id=ingestion.id,
                 source_symbol_id=symbol_id_map[previous_edge.source_symbol_id],
-                target_symbol_id=symbol_id_map.get(previous_edge.target_symbol_id or ""),
+                target_symbol_id=mapped_target,
                 kind=previous_edge.kind,
-                confidence=previous_edge.confidence,
+                confidence=confidence,
                 start_line=previous_edge.start_line,
                 end_line=previous_edge.end_line,
                 evidence=previous_edge.evidence,
@@ -315,6 +320,8 @@ def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
                 if symbol_count is not None:
                     ingestion.symbols_indexed += symbol_count
                     ingestion.files_indexed += 1
+            db.flush()
+            resolve_cross_file_relationships(db, ingestion)
             ingestion.files_deleted = len(set(previous_files) - current_paths)
             ingestion.commit_hash = commit_hash
             ingestion.state = "succeeded"

@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     max_file_bytes: int = Field(default=1_000_000, ge=1024, le=20_000_000)
     max_total_bytes: int = Field(default=50_000_000, ge=1024, le=2_000_000_000)
     github_timeout_seconds: int = Field(default=30, ge=1, le=600)
+    opensearch_url: str = ""
+    qdrant_url: str = ""
+    ollama_url: str = ""
+    embedding_model: str = "embeddinggemma"
+    retrieval_timeout_seconds: int = Field(default=5, ge=1, le=60)
+    neo4j_url: str = ""
+    neo4j_database: str = "neo4j"
+    neo4j_username: str = "neo4j"
+    neo4j_password: str = ""
 
 
 @lru_cache

@@ -4,12 +4,26 @@ services:
     environment:
       CODEMIND_DATABASE_URL: postgresql+psycopg://codemind:${POSTGRES_PASSWORD:-codemind-dev-only}@postgres:5432/codemind
       CODEMIND_ALLOWED_LOCAL_ROOTS: '["/repositories"]'
+      CODEMIND_OPENSEARCH_URL: http://opensearch:9200
+      CODEMIND_QDRANT_URL: http://qdrant:6333
+      CODEMIND_OLLAMA_URL: ${CODEMIND_OLLAMA_URL:-}
+      CODEMIND_EMBEDDING_MODEL: ${CODEMIND_EMBEDDING_MODEL:-embeddinggemma}
+      CODEMIND_NEO4J_URL: http://neo4j:7474
+      CODEMIND_NEO4J_DATABASE: neo4j
+      CODEMIND_NEO4J_USERNAME: neo4j
+      CODEMIND_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-codemind-dev-only}
     ports:
       - "127.0.0.1:${CODEMIND_PORT:-8000}:8000"
     volumes:
       - ${CODEMIND_REPOSITORIES_DIR:-./repositories}:/repositories:ro
     depends_on:
       postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      neo4j:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=2)"]
@@ -33,6 +47,56 @@ services:
       timeout: 3s
       retries: 10
 
+  opensearch:
+    image: opensearchproject/opensearch:3.5.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:${OPENSEARCH_PORT:-19200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-16333}:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; IFS= read -r response <&3; [[ $$response == *' 200 '* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:2026.10.2-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-codemind-dev-only}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    ports:
+      - "127.0.0.1:${NEO4J_PORT:-17474}:7474"
+    volumes:
+      - neo4j-data:/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
 volumes:
   postgres-data:
+  opensearch-data:
+  qdrant-data:
+  neo4j-data:
 

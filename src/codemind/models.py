@@ -19,7 +19,9 @@ class Repository(Base):
     source: Mapped[str] = mapped_column(Text, nullable=False)
     source_type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    ingestions: Mapped[list["Ingestion"]] = relationship(back_populates="repository")
+    ingestions: Mapped[list["Ingestion"]] = relationship(
+        back_populates="repository", cascade="all, delete-orphan"
+    )
 
 
 class Ingestion(Base):
@@ -43,6 +45,7 @@ class Ingestion(Base):
     files: Mapped[list["SourceFile"]] = relationship(
         back_populates="ingestion", cascade="all, delete-orphan"
     )
+    relationships: Mapped[list["Relationship"]] = relationship(cascade="all, delete-orphan")
 
 
 class SourceFile(Base):

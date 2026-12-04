@@ -1,15 +1,25 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 import re
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
+from codemind.codeintel.analytics import analyze_codebase_xray, diff_ingestions
+from codemind.codeintel.resolver import extract_route_traces, resolve_cross_file_relationships
+from codemind.config import get_settings
 from codemind.db import Base, SessionLocal, engine, get_db
 from codemind.ingestion import IngestionError, ingest_repository
 from codemind.models import Ingestion, Relationship, Repository, SourceFile, Symbol
+from codemind.retrieval import (
+    graph_edges_for_frontier,
+    index_ingestion,
+    search_opensearch,
+    search_qdrant,
+)
 from codemind.schemas import (
     CallerRead,
     IngestionCreate,
@@ -33,10 +43,12 @@ app = FastAPI(
     version="0.1.0",
     description="Commit-aware repository ingestion and Python symbol intelligence.",
     lifespan=lifespan,
+    telemetry={"logs": False},
 )
 
 _WEB_DIR = Path(__file__).with_name("web")
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+logger = logging.getLogger(__name__)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -82,6 +94,18 @@ def list_repositories(db: Session = Depends(get_db)):
     return list(db.scalars(select(Repository).order_by(Repository.created_at.desc())))
 
 
+@app.delete("/api/v1/repositories/{repository_id}", tags=["repositories"])
+def delete_repository(repository_id: str, db: Session = Depends(get_db)):
+    repository = db.get(Repository, repository_id)
+    if repository is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ingestion_ids = select(Ingestion.id).where(Ingestion.repository_id == repository_id)
+    db.execute(delete(Relationship).where(Relationship.ingestion_id.in_(ingestion_ids)))
+    db.delete(repository)
+    db.commit()
+    return {"deleted": True, "id": repository_id}
+
+
 @app.post(
     "/api/v1/repositories/{repository_id}/ingestions",
     response_model=IngestionRead,
@@ -109,7 +133,9 @@ def _run_ingestion(ingestion_id: str) -> None:
     with SessionLocal() as session:
         job = session.get(Ingestion, ingestion_id)
         if job is not None and job.state == "queued":
-            ingest_repository(session, job)
+            indexed = ingest_repository(session, job)
+            if indexed.state == "succeeded":
+                index_ingestion(session, indexed)
 
 
 @app.get("/api/v1/ingestions/{ingestion_id}", response_model=IngestionRead, tags=["ingestions"])
@@ -118,6 +144,142 @@ def get_ingestion(ingestion_id: str, db: Session = Depends(get_db)):
     if job is None:
         raise HTTPException(status_code=404, detail="Ingestion not found")
     return job
+
+
+@app.post("/api/v1/repositories/{repository_id}/reindex", tags=["retrieval"])
+def reindex_repository(repository_id: str, db: Session = Depends(get_db)):
+    """Idempotently backfill configured derived indexes for successful commits."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ingestions = list(
+        db.scalars(
+            select(Ingestion)
+            .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+            .order_by(Ingestion.completed_at.desc())
+        )
+    )
+    results = []
+    for item in ingestions:
+        resolved = resolve_cross_file_relationships(db, item)
+        db.commit()
+        results.append(
+            {
+                "commit_hash": item.commit_hash,
+                "cross_file_resolved": resolved,
+                **index_ingestion(db, item),
+            }
+        )
+    return {"indexed_commits": len(ingestions), "results": results}
+
+
+def _resolve_successful_ingestion(
+    db: Session, repository_id: str, commit: str | None = None
+) -> Ingestion:
+    statement = select(Ingestion).where(
+        Ingestion.repository_id == repository_id,
+        Ingestion.state == "succeeded",
+        Ingestion.commit_hash.is_not(None),
+    )
+    if commit:
+        statement = statement.where(Ingestion.commit_hash.startswith(commit))
+    else:
+        statement = statement.order_by(
+            Ingestion.completed_at.desc(), Ingestion.created_at.desc()
+        )
+    ingestions = list(db.scalars(statement.limit(2)))
+    if not ingestions:
+        raise HTTPException(status_code=409, detail="Repository has no successful indexed commit")
+    if commit and len(ingestions) > 1:
+        raise HTTPException(status_code=422, detail="Commit prefix is ambiguous")
+    return ingestions[0]
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/ingestions",
+    response_model=list[IngestionRead],
+    tags=["ingestions"],
+)
+def list_repository_ingestions(repository_id: str, db: Session = Depends(get_db)):
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return list(
+        db.scalars(
+            select(Ingestion)
+            .where(Ingestion.repository_id == repository_id)
+            .order_by(Ingestion.completed_at.desc(), Ingestion.created_at.desc())
+        )
+    )
+
+
+@app.get("/api/v1/repositories/{repository_id}/diff", tags=["graph"])
+def get_commit_diff(
+    repository_id: str,
+    base: str | None = Query(default=None, min_length=7, max_length=64),
+    target: str | None = Query(default=None, min_length=7, max_length=64),
+    db: Session = Depends(get_db),
+):
+    """Compare symbols, caller counts, and call edges between two indexed commits."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if base and target:
+        base_ing = _resolve_successful_ingestion(db, repository_id, base)
+        target_ing = _resolve_successful_ingestion(db, repository_id, target)
+    else:
+        succeeded = list(
+            db.scalars(
+                select(Ingestion)
+                .where(
+                    Ingestion.repository_id == repository_id,
+                    Ingestion.state == "succeeded",
+                    Ingestion.commit_hash.is_not(None),
+                )
+                .order_by(Ingestion.completed_at.desc(), Ingestion.created_at.desc())
+                .limit(2)
+            )
+        )
+        if not succeeded:
+            raise HTTPException(status_code=409, detail="Repository has no successful indexed commit")
+        target_ing = _resolve_successful_ingestion(db, repository_id, target) if target else succeeded[0]
+        if base:
+            base_ing = _resolve_successful_ingestion(db, repository_id, base)
+        elif len(succeeded) < 2:
+            raise HTTPException(
+                status_code=409, detail="Index at least two commits to compare changes"
+            )
+        else:
+            base_ing = succeeded[1]
+    return {"repository_id": repository_id, **diff_ingestions(db, base_ing, target_ing)}
+
+
+@app.get("/api/v1/repositories/{repository_id}/xray", tags=["graph"])
+def get_codebase_xray(
+    repository_id: str,
+    commit: str | None = Query(default=None, min_length=7, max_length=64),
+    db: Session = Depends(get_db),
+):
+    """Return language DNA, fan-in/fan-out hotspots, orphan radar, and unresolved density."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ingestion = _resolve_successful_ingestion(db, repository_id, commit)
+    return {"repository_id": repository_id, **analyze_codebase_xray(db, ingestion)}
+
+
+@app.get("/api/v1/repositories/{repository_id}/traces", tags=["graph"])
+def get_route_traces(
+    repository_id: str,
+    commit: str | None = Query(default=None, min_length=7, max_length=64),
+    db: Session = Depends(get_db),
+):
+    """Return Route -> Handler -> Callees -> Tests traces for an indexed commit."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ingestion = _resolve_successful_ingestion(db, repository_id, commit)
+    traces = extract_route_traces(db, ingestion)
+    return {
+        "repository_id": repository_id,
+        "commit_hash": ingestion.commit_hash,
+        "routes": traces,
+    }
 
 
 @app.get(
@@ -177,17 +339,47 @@ def search_code(
     if db.get(Repository, repository_id) is None:
         raise HTTPException(status_code=404, detail="Repository not found")
 
+    if commit:
+        revisions = list(
+            db.scalars(
+                select(Ingestion)
+                .where(
+                    Ingestion.repository_id == repository_id,
+                    Ingestion.state == "succeeded",
+                    Ingestion.commit_hash.startswith(commit),
+                )
+                .limit(2)
+            )
+        )
+        if not revisions:
+            raise HTTPException(status_code=404, detail="No indexed commit matches this prefix")
+        if len(revisions) > 1:
+            raise HTTPException(status_code=422, detail="Commit prefix is ambiguous")
+        effective_commit = revisions[0].commit_hash
+    else:
+        latest_revision = db.scalar(
+            select(Ingestion)
+            .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+            .order_by(Ingestion.completed_at.desc())
+            .limit(1)
+        )
+        effective_commit = latest_revision.commit_hash if latest_revision else None
+    if not effective_commit:
+        return {"query": q, "commit_hash": None, "channels": {}, "results": []}
+
     query_terms = list(dict.fromkeys(token.lower() for token in _TOKEN_RE.findall(q)))
     if not query_terms:
-        return {"query": q, "results": []}
+        return {"query": q, "commit_hash": effective_commit, "channels": {}, "results": []}
 
     base = (
         select(SourceFile, Ingestion)
         .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
-        .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+        .where(
+            Ingestion.repository_id == repository_id,
+            Ingestion.state == "succeeded",
+            Ingestion.commit_hash == effective_commit,
+        )
     )
-    if commit:
-        base = base.where(Ingestion.commit_hash.startswith(commit))
     file_rows = db.execute(base).all()
     if not file_rows:
         return {"query": q, "results": []}
@@ -215,10 +407,12 @@ def search_code(
         select(Symbol, SourceFile, Ingestion)
         .join(SourceFile, Symbol.file_id == SourceFile.id)
         .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
-        .where(Ingestion.repository_id == repository_id, Ingestion.state == "succeeded")
+        .where(
+            Ingestion.repository_id == repository_id,
+            Ingestion.state == "succeeded",
+            Ingestion.commit_hash == effective_commit,
+        )
     )
-    if commit:
-        symbol_statement = symbol_statement.where(Ingestion.commit_hash.startswith(commit))
     symbol_rows = db.execute(symbol_statement).all()
     symbols = []
     for symbol, source_file, ingestion in symbol_rows:
@@ -239,6 +433,7 @@ def search_code(
             "start_line": start,
             "end_line": end,
             "source": excerpt,
+            "channels": ["database_lexical"],
         }
     for rank, (_, symbol, source_file, ingestion) in enumerate(symbols[:200], 1):
         key = (symbol.id, "symbol")
@@ -254,11 +449,71 @@ def search_code(
             "start_line": symbol.start_line,
             "end_line": symbol.end_line,
             "source": symbol.source,
+            "channels": [],
         })
         result["score"] += 1 / (60 + rank)
+        result["channels"].append("symbol_name")
+
+    channel_status = {
+        "database_lexical": "available",
+        "symbol_name": "available",
+        "opensearch_bm25": "disabled",
+        "qdrant_dense": "disabled",
+    }
+
+    def merge_symbol_hits(documents, channel):
+        for rank, document in enumerate(documents, 1):
+            symbol_id = document.get("symbol_id") or document.get("id")
+            required = ("path", "commit_hash", "start_line", "end_line", "source")
+            if not symbol_id or any(document.get(field) is None for field in required):
+                continue
+            result = fused.setdefault(
+                (symbol_id, "symbol"),
+                {
+                    "score": 0,
+                    "kind": "symbol",
+                    "symbol_id": symbol_id,
+                    "name": document.get("qualified_name") or document.get("name") or "symbol",
+                    "symbol_name": document.get("name"),
+                    "path": document["path"],
+                    "commit_hash": document["commit_hash"],
+                    "start_line": document["start_line"],
+                    "end_line": document["end_line"],
+                    "source": document["source"],
+                    "channels": [],
+                },
+            )
+            result["score"] += 1 / (60 + rank)
+            if channel not in result["channels"]:
+                result["channels"].append(channel)
+
+    try:
+        open_hits = search_opensearch(repository_id, effective_commit, q, limit)
+        channel_status["opensearch_bm25"] = "available" if open_hits else "ready_no_matches"
+        merge_symbol_hits(open_hits, "opensearch_bm25")
+    except RuntimeError:
+        channel_status["opensearch_bm25"] = "unavailable"
+        logger.info("OpenSearch retrieval is unavailable")
+
+    settings = get_settings()
+    if settings.qdrant_url and not settings.ollama_url:
+        channel_status["qdrant_dense"] = "waiting_for_ollama"
+    elif settings.qdrant_url and settings.ollama_url:
+        try:
+            vector_hits = search_qdrant(repository_id, effective_commit, q, limit)
+            channel_status["qdrant_dense"] = "available" if vector_hits else "ready_no_matches"
+            merge_symbol_hits(vector_hits, "qdrant_dense")
+        except RuntimeError:
+            channel_status["qdrant_dense"] = "unavailable"
+            logger.info("Dense retrieval is unavailable")
 
     results = sorted(fused.values(), key=lambda item: (-item["score"], item["path"]))[:limit]
-    return {"query": q, "results": results}
+    return {
+        "query": q,
+        "commit_hash": effective_commit,
+        "channels": channel_status,
+        "results": results,
+    }
 
 
 @app.post("/api/v1/repositories/{repository_id}/investigations", tags=["investigations"])
@@ -523,6 +778,14 @@ def get_symbol_graph(
         raise HTTPException(status_code=404, detail="Symbol not found")
 
     root_symbol, root_file, ingestion = root
+    settings = get_settings()
+    if settings.neo4j_url:
+        graph = _traverse_neo4j_graph(
+            db, ingestion, root_symbol, root_file, depth=depth, max_nodes=max_nodes
+        )
+        if graph is not None:
+            return graph
+
     nodes = {
         root_symbol.id: {
             "id": root_symbol.id,
@@ -625,6 +888,89 @@ def get_symbol_graph(
         "truncated": truncated or len(edges) >= 2000,
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),
+        "graph_backend": "postgresql",
+    }
+
+
+def _traverse_neo4j_graph(
+    db: Session,
+    ingestion: Ingestion,
+    root_symbol: Symbol,
+    root_file: SourceFile,
+    *,
+    depth: int,
+    max_nodes: int,
+) -> dict | None:
+    nodes = {root_symbol.id}
+    edges = {}
+    visited = set()
+    frontier = {root_symbol.id}
+    truncated = False
+
+    for _ in range(depth):
+        if not frontier:
+            break
+        remaining_edges = 2000 - len(edges)
+        if remaining_edges <= 0:
+            truncated = True
+            break
+        try:
+            rows = graph_edges_for_frontier(ingestion.id, frontier, remaining_edges + 1)
+        except RuntimeError as exc:
+            logger.warning("Neo4j graph read failed for ingestion %s: %s", ingestion.id, exc)
+            return None
+        if len(rows) > remaining_edges:
+            truncated = True
+            rows = rows[:remaining_edges]
+
+        next_frontier = set()
+        for row in rows:
+            edges[row["id"]] = {
+                key: row[key]
+                for key in (
+                    "id", "source_symbol_id", "target_symbol_id", "kind", "confidence",
+                    "path", "start_line", "end_line", "evidence",
+                )
+            }
+            for symbol_id in (row["source_symbol_id"], row["target_symbol_id"]):
+                if symbol_id is None:
+                    continue
+                if symbol_id not in nodes and len(nodes) >= max_nodes:
+                    truncated = True
+                    continue
+                nodes.add(symbol_id)
+                if symbol_id not in visited:
+                    next_frontier.add(symbol_id)
+        visited.update(frontier)
+        frontier = next_frontier - visited
+
+    symbol_rows = db.execute(
+        select(Symbol, SourceFile)
+        .join(SourceFile, Symbol.file_id == SourceFile.id)
+        .where(Symbol.id.in_(nodes), SourceFile.ingestion_id == ingestion.id)
+    ).all()
+    node_values = [
+        {
+            "id": symbol.id,
+            "name": symbol.qualified_name,
+            "kind": symbol.kind,
+            "path": source_file.path,
+            "language": symbol.language,
+            "start_line": symbol.start_line,
+            "end_line": symbol.end_line,
+            "source": symbol.source,
+        }
+        for symbol, source_file in symbol_rows
+    ]
+    return {
+        "repository_id": ingestion.repository_id,
+        "commit_hash": ingestion.commit_hash,
+        "root_symbol_id": root_symbol.id,
+        "depth": depth,
+        "truncated": truncated or len(edges) >= 2000,
+        "nodes": node_values,
+        "edges": list(edges.values()),
+        "graph_backend": "neo4j",
     }
 
 
@@ -684,6 +1030,35 @@ def get_callers(
         )
         for edge, caller, source_file, ingestion in rows
     ]
+
+
+@app.get("/api/v1/repositories/{repository_id}/file", tags=["files"])
+def get_file_by_path(
+    repository_id: str,
+    path: str = Query(min_length=1, max_length=1024),
+    commit: str | None = Query(default=None, min_length=7, max_length=64),
+    db: Session = Depends(get_db),
+):
+    """Fetch full indexed file contents by path and optional commit prefix."""
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ingestion = _resolve_successful_ingestion(db, repository_id, commit)
+    source_file = db.scalar(
+        select(SourceFile).where(
+            SourceFile.ingestion_id == ingestion.id,
+            SourceFile.path == path,
+        )
+    )
+    if source_file is None:
+        raise HTTPException(status_code=404, detail="File not found in indexed commit")
+    return {
+        "file_id": source_file.id,
+        "path": source_file.path,
+        "language": source_file.language,
+        "commit_hash": ingestion.commit_hash,
+        "blob_hash": source_file.blob_hash,
+        "content": source_file.content,
+    }
 
 
 @app.get("/api/v1/repositories/{repository_id}/files/{file_id}", tags=["files"])

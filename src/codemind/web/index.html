@@ -1,103 +1,573 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
   <title>CodeMind</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bulma@1.0.4/css/bulma.min.css">
   <style>
-    :root { color-scheme: dark; font: 15px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; background: #0b1020; color: #e8edf8; }
-    * { box-sizing: border-box; }
-    body { margin: 0; }
-    header { border-bottom: 1px solid #273149; padding: 18px max(24px, calc((100vw - 1120px)/2)); display:flex; align-items:center; justify-content:space-between; }
-    header strong { font-size: 19px; letter-spacing: .02em; } header span { color:#91a0bd; font-size:13px; }
-    main { max-width: 1120px; margin: 36px auto; padding: 0 24px; }
-    h1 { font-size: clamp(28px, 4vw, 42px); line-height:1.15; margin: 0 0 10px; letter-spacing:-.04em; }
-    .sub { color:#a1aec7; margin:0 0 28px; }
-    .panel { border:1px solid #273149; background:#11192b; border-radius:14px; padding:20px; margin:18px 0; }
-    .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-    input, select, button { font:inherit; border-radius:8px; border:1px solid #35415b; background:#0b1221; color:#e8edf8; padding:11px 13px; }
-    input { min-width:0; flex:1; } select { min-width:190px; } button { cursor:pointer; background:#7c9cff; border-color:#7c9cff; color:#0b1020; font-weight:700; } button.secondary { background:#202c43; border-color:#35415b; color:#dce6fa; }
-    button:disabled { opacity:.55; cursor:wait; }
-    details { margin-top:15px; color:#a1aec7; } details summary { cursor:pointer; }
-    #status { color:#a1aec7; min-height:24px; margin:12px 2px; }
-    #results { display:grid; gap:12px; }
-    article { border:1px solid #273149; border-radius:12px; background:#11192b; padding:16px 18px; }
-    .meta { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; color:#9eacc5; font-size:13px; }
-    .badge { border-radius:99px; padding:2px 9px; background:#20314f; color:#bcd0ff; text-transform:uppercase; font-size:11px; font-weight:700; }
-    article h2 { font-size:17px; margin:10px 0 2px; overflow-wrap:anywhere; }
-    pre { white-space:pre-wrap; overflow-wrap:anywhere; color:#d5def0; background:#0a0f1c; border-radius:8px; padding:13px; overflow:auto; font:13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; margin:12px 0 0; }
-    .caller { margin-top:10px; padding:12px; background:#0a0f1c; border-radius:8px; color:#c2cde1; }
-    .graph-result { margin-top:10px; padding:12px; background:#0a0f1c; border-radius:8px; color:#c2cde1; }
-    .graph-result > div + div { border-top:1px solid #273149; margin-top:9px; padding-top:9px; }
-    .answer { font-size:17px; color:#e8edf8; margin:0 0 14px; }
-    .muted { color:#8796b1; }
-    @media(max-width:650px) { main { margin-top:25px; } .row > input { flex-basis:100%; } .row select { flex:1; } }
+    :root {
+      color-scheme: light;
+      --cm-ink: #17213b;
+      --cm-muted: #5f6c85;
+      --cm-line: #e3e8f2;
+      --cm-accent: #5b54d6;
+      --cm-accent-dark: #4a43c3;
+      --cm-tint: #f3f4ff;
+      --cm-bg: #f4f6fb;
+    }
+    html, body { min-height: 100%; background: var(--cm-bg); color: var(--cm-ink); }
+    [hidden] { display: none !important; }
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .muted { color: var(--cm-muted); }
+
+    /* Top Command Bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: #ffffffeb; backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--cm-line);
+    }
+    .topbar-inner {
+      max-width: 1440px; margin: 0 auto; padding: 10px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .brand-group { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .brand-link { display: inline-flex; align-items: center; text-decoration: none; }
+    .brand-mark {
+      display: inline-grid; place-items: center; width: 30px; height: 30px; margin-right: 9px;
+      border-radius: 9px; color: #fff; background: var(--cm-accent); font-weight: 800; font-size: 15px;
+    }
+    .brand-name { color: var(--cm-ink); font-size: 17px; font-weight: 750; letter-spacing: -.03em; }
+    .repo-switcher { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .cm-select { position: relative; }
+    .cm-select select {
+      width: 100%; background-color: #fff; border: 1px solid #d7deec;
+      border-radius: 8px; color: var(--cm-ink); font: inherit; font-size: 13px; font-weight: 600;
+      height: 34px; padding: 0 10px; cursor: pointer;
+    }
+    .cm-select select:focus { outline: none; border-color: var(--cm-accent); box-shadow: 0 0 0 2px #5b54d61c; }
+    .repo-pulse {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; background: var(--cm-tint); border: 1px solid #dfe2fc;
+      color: #403aa8; font-size: 12px; font-weight: 600;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons */
+    .button.is-primary { background: var(--cm-accent); border-color: transparent; color: #fff; }
+    .button.is-primary:hover, .button.is-primary:focus-visible { background: var(--cm-accent-dark); border-color: transparent; color: #fff; }
+    button:disabled { opacity: .58; cursor: wait; }
+
+    /* Workbench Shell */
+    .workbench { max-width: 1440px; margin: 0 auto; padding: 18px 24px 48px; }
+    .workbench-card {
+      background: #fff; border: 1px solid var(--cm-line); border-radius: 16px;
+      box-shadow: 0 8px 28px #26335a08; overflow: hidden;
+    }
+
+    /* Mode Tabs Bar */
+    .mode-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 18px; border-bottom: 1px solid var(--cm-line); background: #fafbfe;
+    }
+    .mode-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .mode-tab {
+      border: 1px solid transparent; background: transparent; color: var(--cm-muted);
+      font: inherit; font-size: 13px; font-weight: 650; padding: 7px 13px; border-radius: 9px;
+      cursor: pointer; transition: background .12s, color .12s, border-color .12s;
+    }
+    .mode-tab:hover { background: #eef1f8; color: var(--cm-ink); }
+    .mode-tab.is-active { background: #fff; color: var(--cm-accent); border-color: #d8def0; box-shadow: 0 2px 8px #26335a0a; }
+    #status { color: var(--cm-muted); font-size: 12.5px; font-weight: 500; }
+
+    .pane-body { padding: 18px 20px 22px; }
+
+    /* Search & Investigation Bar */
+    .query-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .query-bar .input {
+      flex: 1 1 360px; height: 44px; min-height: 44px; border-color: #d7deec;
+      border-radius: 10px; box-shadow: none; font-size: 14px;
+    }
+    .query-bar .input:focus { border-color: var(--cm-accent); box-shadow: 0 0 0 2px #5b54d61c; }
+    .query-bar .input::placeholder { color: #8993a8; opacity: 1; }
+    .query-actions { display: flex; gap: 8px; align-items: center; }
+    .query-actions .button { height: 44px; border-radius: 10px; font-weight: 650; }
+
+    /* Bento Overview on Home Tab */
+    .bento-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+    .bento-card {
+      border: 1px solid var(--cm-line); border-radius: 13px; padding: 16px; background: #fcfdff;
+    }
+    .bento-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .bento-head h3 { font-size: 14px; font-weight: 750; color: var(--cm-ink); margin: 0; }
+    .bento-list { display: grid; gap: 8px; }
+    .bento-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 9px 12px; border: 1px solid var(--cm-line); border-radius: 10px; background: #fff;
+      font-size: 12.5px;
+    }
+    .bento-item-info { min-width: 0; overflow-wrap: anywhere; }
+    .bento-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+    /* Results & Citations */
+    #investigation {
+      margin-top: 16px; padding: 18px; border: 1px solid #d9ddfc; border-radius: 14px; background: #f9faff;
+    }
+    .answer { margin: 10px 0 14px; color: var(--cm-ink); font-size: 16px; font-weight: 650; }
+    .results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 14px; margin-top: 16px; }
+    #investigation .citation-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 12px; margin-top: 12px; }
+    .result-card, .citation-card {
+      min-width: 0; padding: 16px; border: 1px solid var(--cm-line); border-radius: 13px;
+      background: #fff; box-shadow: 0 3px 14px #26335a07; display: flex; flex-direction: column;
+    }
+    .meta { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; color: var(--cm-muted); font-size: 12px; }
+    .meta .tag { margin: 0; }
+    .result-title { margin: 9px 0 8px !important; color: var(--cm-ink); overflow-wrap: anywhere; }
+    .code-snippet {
+      max-height: 260px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere;
+      color: #34415d; background: #f6f7fb; border: 1px solid #edf0f5; border-radius: 9px;
+      padding: 12px; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; margin: 0;
+    }
+    .result-actions { margin: 10px 0 0 !important; }
+    .caller {
+      margin-top: 10px; padding: 11px; border: 1px solid var(--cm-line); border-radius: 9px;
+      background: #fafbfe; color: #35415d; font-size: 12.5px;
+    }
+    #investigation details { margin-top: 14px; color: var(--cm-muted); font-size: 12.5px; }
+    .empty-state {
+      padding: 28px; border: 1px dashed #d5dbea; border-radius: 13px;
+      color: var(--cm-muted); text-align: center; background: #fafbfe; margin-top: 14px;
+    }
+
+    /* Interactive Graph Explorer */
+    .graph-explorer.is-expanded {
+      position: fixed; inset: 16px; z-index: 50; margin: 0; padding: 18px;
+      background: #fff; border-radius: 16px; border: 1px solid #d5dbf5;
+      display: flex; flex-direction: column; box-shadow: 0 24px 64px #17213b40;
+    }
+    .graph-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .graph-title { margin: 4px 0 0 !important; color: var(--cm-ink); overflow-wrap: anywhere; }
+    .graph-toolbar {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      margin: 12px 0; padding: 10px 12px; border: 1px solid var(--cm-line); border-radius: 11px; background: #f8f9fd;
+    }
+    .graph-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .graph-controls .button.is-active { background: var(--cm-accent); border-color: transparent; color: #fff; }
+    .graph-controls .cm-select select { height: 30px; min-height: 30px; font-size: 12px; padding: 0 8px; }
+    .graph-stats { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .stat-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; border: 1px solid var(--cm-line); background: #fafbfe; color: #35415d;
+    }
+    .stat-pill.is-danger { background: #fff1f3; border-color: #fecdd6; color: #be123c; }
+    .stat-pill.is-warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+    .stat-pill.is-info { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+    .graph-shell { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; min-height: 520px; }
+    .graph-explorer.is-expanded .graph-shell { flex: 1; min-height: 0; }
+    .graph-canvas-wrap {
+      position: relative; border: 1px solid var(--cm-line); border-radius: 12px;
+      background: radial-gradient(#dce2ef 1px, transparent 1px) 0 0 / 18px 18px #fbfcfe;
+      overflow: hidden; min-height: 520px; touch-action: none;
+    }
+    .graph-explorer.is-expanded .graph-canvas-wrap { min-height: 0; height: 100%; }
+    .graph-svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+    .graph-svg.is-panning { cursor: grabbing; }
+    .graph-legend {
+      position: absolute; left: 10px; bottom: 10px; display: flex; gap: 10px; flex-wrap: wrap;
+      padding: 5px 10px; border-radius: 8px; background: #ffffffeb; border: 1px solid var(--cm-line);
+      font-size: 11px; color: var(--cm-muted); pointer-events: none;
+    }
+    .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+    .graph-inspector {
+      border: 1px solid var(--cm-line); border-radius: 12px; padding: 14px; background: #fafbfe;
+      display: flex; flex-direction: column; gap: 10px; overflow: auto; max-height: 540px;
+    }
+    .graph-explorer.is-expanded .graph-inspector { max-height: 100%; }
+    .graph-inspector .code-snippet { max-height: 290px; font-size: 11.5px; }
+    .graph-node { cursor: pointer; }
+    .graph-node rect { transition: opacity .15s, stroke-width .15s; }
+    .graph-node.is-dimmed, .graph-edge.is-dimmed { opacity: .2; }
+    .graph-edge { cursor: pointer; fill: none; transition: opacity .15s; }
+    .graph-edge:hover { stroke-width: 2.6px !important; }
+
+    /* Route Traces, Time Machine, X-Ray */
+    .feature-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .trace-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 12px; }
+    .trace-card { border: 1px solid var(--cm-line); border-radius: 12px; padding: 14px; background: #fafbfe; }
+    .trace-route {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; font-weight: 700; color: var(--cm-ink);
+    }
+    .trace-chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 9px; }
+    .trace-chip {
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 8px;
+      border: 1px solid #dce2ef; background: #fff; font-size: 12px; color: #35415d; cursor: pointer;
+    }
+    .trace-chip:hover { border-color: var(--cm-accent); color: var(--cm-accent); }
+    .trace-chip.is-test { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+
+    .diff-controls { display: grid; gap: 10px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--cm-line); border-radius: 12px; background: #f8f9fd; }
+    .diff-row-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+    .diff-row-group .field { margin-bottom: 0; min-width: 170px; flex: 1 1 200px; }
+    .diff-controls .cm-select select { height: 34px; min-height: 34px; font-size: 12px; padding: 0 10px; }
+    .diff-controls .input { height: 34px; min-height: 34px; font-size: 12px; }
+    .diff-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-top: 14px; }
+    .diff-section { border: 1px solid var(--cm-line); border-radius: 12px; padding: 14px; background: #fcfdff; }
+    .diff-section h4 { font-size: 13px; font-weight: 750; color: var(--cm-ink); margin-bottom: 10px; }
+    .diff-row {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: nowrap;
+      padding: 9px 12px; border: 1px solid var(--cm-line); border-radius: 10px; background: #fff; font-size: 12.5px;
+    }
+    .diff-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+    .diff-row .button { flex-shrink: 0; }
+    .diff-row + .diff-row { margin-top: 6px; }
+
+    .xray-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #eef1f7; margin: 10px 0 8px; }
+    .xray-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+    .xray-card { border: 1px solid var(--cm-line); border-radius: 12px; padding: 14px; background: #fcfdff; }
+    .xray-card h4 { font-size: 13px; font-weight: 750; color: var(--cm-ink); margin-bottom: 10px; }
+    .meter-track { height: 5px; border-radius: 999px; background: #eef1f7; margin-top: 5px; overflow: hidden; }
+    .meter-fill { height: 100%; border-radius: 999px; background: var(--cm-accent); }
+
+    /* File Citation Drawer & Add Repo Modal */
+    .file-backdrop, .modal-backdrop { position: fixed; inset: 0; background: #17213b47; z-index: 55; }
+    .file-drawer {
+      position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, 100vw); background: #fff;
+      z-index: 60; box-shadow: -16px 0 48px #17213b30; display: flex; flex-direction: column;
+    }
+    .file-drawer-header { padding: 16px 20px; border-bottom: 1px solid var(--cm-line); display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .file-drawer-body { flex: 1; overflow: auto; padding: 14px 0; background: #fafbfe; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .file-line { display: grid; grid-template-columns: 56px minmax(0, 1fr); padding: 0 16px 0 8px; }
+    .file-line.is-highlighted { background: #eef2ff; border-left: 3px solid var(--cm-accent); padding-left: 5px; }
+    .file-ln { color: #8993a8; text-align: right; padding-right: 14px; user-select: none; }
+    .file-code { white-space: pre-wrap; overflow-wrap: anywhere; color: #1e293b; }
+
+    .repo-modal {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: min(480px, calc(100vw - 32px)); background: #fff; z-index: 60;
+      border-radius: 16px; border: 1px solid var(--cm-line); padding: 20px;
+      box-shadow: 0 24px 64px #17213b35;
+    }
+
+    @media(max-width: 960px) {
+      .bento-grid, .xray-grid, .graph-shell { grid-template-columns: 1fr; }
+      .results-grid, .trace-list, .diff-columns, #investigation .citation-grid { grid-template-columns: 1fr; }
+      .graph-inspector { max-height: none; }
+      .graph-explorer.is-expanded { overflow: auto; }
+      .graph-explorer.is-expanded .graph-shell { flex: 0 0 auto; }
+      .graph-explorer.is-expanded .graph-canvas-wrap { min-height: 300px; height: 300px; }
+    }
+    @media(max-width: 768px) {
+      .topbar-inner { padding: 10px 14px; }
+      .workbench { padding: 12px 12px 36px; }
+      .pane-body { padding: 14px; }
+      .query-actions { width: 100%; }
+      .query-actions .button { flex: 1; }
+    }
   </style>
 </head>
 <body>
-  <header><strong>◈ CodeMind</strong><span>Commit aware code intelligence</span></header>
-  <main>
-    <h1>Explore your codebase</h1>
-    <p class="sub">Ask a repository question or search indexed code. Answers are pinned to a commit and backed by source citations.</p>
-    <section class="panel">
-      <div class="row">
-        <select id="repository" aria-label="Repository"><option value="">Loading repositories…</option></select>
-        <input id="query" placeholder="Ask a question or search code and symbols…" aria-label="Question or search query">
-        <button id="ask">Ask CodeMind</button>
-        <button id="search">Search</button>
-      </div>
-      <div id="status" role="status"></div>
-      <section id="investigation" class="panel" hidden aria-live="polite"></section>
-      <details>
-        <summary>Add a repository</summary>
-        <div class="row" style="margin-top:13px">
-          <input id="repoName" placeholder="Display name">
-          <select id="sourceType" aria-label="Source type"><option value="github">Public GitHub</option><option value="local">Local mounted repository</option></select>
-          <input id="source" placeholder="https://github.com/owner/repo or mounted path">
-          <input id="ref" placeholder="Branch or tag (default branch)">
-          <button class="secondary" id="addRepo">Add and index</button>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a class="brand-link" href="/" aria-label="CodeMind home">
+          <span class="brand-mark">C</span>
+          <span class="brand-name">CodeMind</span>
+        </a>
+        <div class="repo-switcher">
+          <div class="cm-select" style="min-width: 190px;">
+            <select id="repository" aria-label="Repository"><option value="">Loading repositories…</option></select>
+          </div>
+          <span class="repo-pulse" id="repoPulse" hidden></span>
         </div>
-      </details>
-    </section>
-    <section id="results" aria-live="polite"></section>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="button is-small is-link is-light" id="openAddRepo">+ Add repository</button>
+        <button type="button" class="button is-small is-light" id="reindex">Rebuild indexes</button>
+        <button type="button" class="button is-small is-danger is-light" id="deleteRepo">Remove</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <div class="workbench-card">
+      <div class="mode-bar">
+        <nav class="mode-tabs" aria-label="Workspace views">
+          <button type="button" class="mode-tab is-active" data-tab="explore" id="tabExplore">Ask &amp; Search</button>
+          <button type="button" class="mode-tab" data-tab="graph" id="tabGraph">Graph Explorer</button>
+          <button type="button" class="mode-tab" data-tab="traces" id="showTraces">Route Traces</button>
+          <button type="button" class="mode-tab" data-tab="diff" id="showDiff">Time Machine</button>
+          <button type="button" class="mode-tab" data-tab="xray" id="showXray">Codebase X-Ray</button>
+        </nav>
+        <div id="status" role="status" aria-live="polite"></div>
+      </div>
+
+      <div class="pane-body">
+        <section id="paneExplore">
+          <div class="query-bar">
+            <input class="input" id="query" placeholder="Ask a codebase question (e.g. Who calls ingest_repository?) or search a symbol..." aria-label="Question or search query">
+            <div class="query-actions">
+              <button type="button" class="button is-primary" id="ask">Ask CodeMind</button>
+              <button type="button" class="button is-light" id="search">Search code</button>
+            </div>
+          </div>
+          <section id="repoSnapshot" hidden></section>
+          <section id="investigation" hidden aria-live="polite"></section>
+          <section id="results" aria-live="polite"></section>
+        </section>
+
+        <section id="paneGraph" hidden>
+          <div id="graphExplorer" class="graph-explorer" aria-live="polite"></div>
+        </section>
+
+        <section id="paneFeature" hidden>
+          <div id="featurePanel" aria-live="polite"></div>
+        </section>
+      </div>
+    </div>
   </main>
+
+  <div id="addRepoBackdrop" class="modal-backdrop" hidden></div>
+  <section id="addRepoModal" class="repo-modal" hidden aria-label="Add a repository">
+    <div class="feature-header mb-3">
+      <h2 class="title is-5 mb-0">Add a repository</h2>
+      <button type="button" class="button is-small is-light" id="closeAddRepo">Close</button>
+    </div>
+    <p class="muted is-size-7 mb-3">Index a public GitHub project or a local Git repository inside configured local roots.</p>
+    <div class="field"><label class="label is-small" for="repoName">Display name</label><div class="control"><input class="input is-small" id="repoName" placeholder="e.g. codemind"></div></div>
+    <div class="field"><label class="label is-small" for="sourceType">Source type</label><div class="control"><div class="cm-select"><select id="sourceType" aria-label="Source type"><option value="github">Public GitHub</option><option value="local">Local mounted repository</option></select></div></div></div>
+    <div class="field"><label class="label is-small" for="source">Repository URL or path</label><div class="control"><input class="input is-small" id="source" placeholder="https://github.com/owner/repo"></div></div>
+    <div class="field"><label class="label is-small" for="ref">Branch or tag <span class="has-text-grey">(optional)</span></label><div class="control"><input class="input is-small" id="ref" placeholder="Default branch"></div></div>
+    <button type="button" class="button is-primary is-small is-fullwidth mt-3" id="addRepo">Add and index</button>
+  </section>
+
+  <div id="fileBackdrop" class="file-backdrop" hidden></div>
+  <aside id="fileDrawer" class="file-drawer" hidden aria-label="Source file viewer">
+    <div class="file-drawer-header">
+      <div>
+        <div class="meta" id="fileDrawerMeta"></div>
+        <h3 class="title is-6 mt-1 mb-0" id="fileDrawerPath" style="overflow-wrap:anywhere;"></h3>
+      </div>
+      <div class="buttons are-small mb-0">
+        <button type="button" class="button is-light" id="fileDrawerJump">Jump to highlight</button>
+        <button type="button" class="button is-light" id="fileDrawerClose">Close</button>
+      </div>
+    </div>
+    <div class="file-drawer-body" id="fileDrawerBody"></div>
+  </aside>
+
   <script>
     const $ = id => document.getElementById(id);
     const api = '/api/v1';
+    let activeTab = 'explore';
+    let cachedXray = null;
+
     async function request(url, options) {
       const response = await fetch(url, options);
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
       return data;
     }
+
     function setStatus(message) { $('status').textContent = message; }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    }
+
+    function switchTab(tab) {
+      activeTab = tab;
+      document.querySelectorAll('.mode-tab').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.tab === tab);
+      });
+      $('paneExplore').hidden = tab !== 'explore';
+      $('paneGraph').hidden = tab !== 'graph';
+      $('paneFeature').hidden = !['traces', 'diff', 'xray'].includes(tab);
+      if (tab !== 'graph' && graphState.expanded) {
+        graphState.expanded = false;
+        $('graphExplorer').classList.remove('is-expanded');
+      }
+    }
+
     async function loadRepositories(selectId) {
       const repos = await request(`${api}/repositories`);
       const select = $('repository');
       select.replaceChildren();
       if (!repos.length) {
         select.add(new Option('No repositories yet', ''));
+        $('repoPulse').hidden = true;
+        $('repoSnapshot').hidden = true;
         setStatus('Add a repository to start exploring.');
         return;
       }
-      repos.forEach(repo => select.add(new Option(repo.name, repo.id)));
+      const counts = repos.reduce((acc, r) => ((acc[r.name] = (acc[r.name] || 0) + 1), acc), {});
+      repos.forEach(repo => {
+        const label = counts[repo.name] > 1 ? `${repo.name} (${repo.id.slice(0, 6)})` : repo.name;
+        select.add(new Option(label, repo.id));
+      });
       if (selectId) select.value = selectId;
-      setStatus(`${repos.length} repositor${repos.length === 1 ? 'y' : 'ies'} available`);
+      setStatus(`${repos.length} repositor${repos.length === 1 ? 'y' : 'ies'} ready`);
+      await loadOverviewSnapshot();
     }
-    function escapeHtml(value) {
-      return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+
+    async function loadOverviewSnapshot() {
+      const repo = $('repository').value;
+      const pulse = $('repoPulse'), snap = $('repoSnapshot');
+      cachedXray = null;
+      if (!repo) { pulse.hidden = true; snap.hidden = true; return; }
+      try {
+        const [xray, traces] = await Promise.all([
+          request(`${api}/repositories/${repo}/xray`),
+          request(`${api}/repositories/${repo}/traces`),
+        ]);
+        cachedXray = xray;
+        const ov = xray.overview;
+        const langs = xray.languages.map(l => l.language).join(', ');
+        pulse.hidden = false;
+        pulse.textContent = `${xray.commit_hash.slice(0, 7)} · ${ov.files} files · ${ov.symbols} symbols · ${ov.resolved_calls} resolved calls${langs ? ` · ${langs}` : ''}`;
+
+        const hubsHtml = (xray.hubs || []).slice(0, 6).map(h => `
+          <div class="bento-item">
+            <div class="bento-item-info">
+              <strong>${escapeHtml(h.name)}</strong>
+              <span class="tag is-info is-light ml-1">${h.fan_in} callers</span>
+              <div class="muted">${escapeHtml(h.path)}:${h.start_line} · ${h.fan_out} callees</div>
+            </div>
+            <div class="bento-item-actions">
+              <button type="button" class="button is-small is-light snap-ask-btn" data-name="${escapeHtml(h.name)}">Callers</button>
+              <button type="button" class="button is-small is-link is-light snap-graph-btn" data-symbol="${escapeHtml(h.symbol_id)}">Graph</button>
+            </div>
+          </div>
+        `).join('') || '<div class="muted is-size-7">No cross/same-file hubs indexed yet.</div>';
+
+        const routesHtml = (traces.routes || []).slice(0, 6).map(r => `
+          <div class="bento-item">
+            <div class="bento-item-info">
+              <span class="tag is-primary is-light mr-1">${escapeHtml(r.method)}</span>
+              <strong style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;">${escapeHtml(r.route)}</strong>
+              <div class="muted">${escapeHtml(r.handler.name)} · ${r.callees.length} callee(s) · ${r.tests.length} test(s)</div>
+            </div>
+            <div class="bento-item-actions">
+              <button type="button" class="button is-small is-light snap-file-btn" data-path="${escapeHtml(r.handler.path)}" data-start="${r.handler.start_line}" data-end="${r.handler.end_line}" data-commit="${escapeHtml(traces.commit_hash)}">File</button>
+              <button type="button" class="button is-small is-link is-light snap-graph-btn" data-symbol="${escapeHtml(r.handler.symbol_id)}">Graph</button>
+            </div>
+          </div>
+        `).join('') || (xray.hotspots || []).slice(0, 6).map(h => `
+          <div class="bento-item">
+            <div class="bento-item-info">
+              <strong>${escapeHtml(h.name)}</strong>
+              <span class="tag is-warning is-light ml-1">${h.line_count}L</span>
+              <div class="muted">${escapeHtml(h.path)}:${h.start_line} · ${h.fan_out} callees</div>
+            </div>
+            <div class="bento-item-actions">
+              <button type="button" class="button is-small is-light snap-file-btn" data-path="${escapeHtml(h.path)}" data-start="${h.start_line}" data-end="${h.end_line}" data-commit="${escapeHtml(xray.commit_hash)}">File</button>
+              <button type="button" class="button is-small is-link is-light snap-graph-btn" data-symbol="${escapeHtml(h.symbol_id)}">Graph</button>
+            </div>
+          </div>
+        `).join('') || '<div class="muted is-size-7">No routes or hotspots detected.</div>';
+
+        const hasSearchOrInv = !$('investigation').hidden || $('results').children.length > 0;
+        snap.hidden = hasSearchOrInv;
+        snap.innerHTML = `
+          <div class="bento-grid">
+            <div class="bento-card">
+              <div class="bento-head">
+                <h3>Top Architectural Hubs</h3>
+                <button type="button" class="button is-small is-light" id="snapToXray">Full X-Ray →</button>
+              </div>
+              <div class="bento-list">${hubsHtml}</div>
+            </div>
+            <div class="bento-card">
+              <div class="bento-head">
+                <h3>${(traces.routes || []).length ? 'API Entrypoint Routes' : 'Complexity Hotspots'}</h3>
+                <button type="button" class="button is-small is-light" id="snapToTraces">${(traces.routes || []).length ? 'All traces →' : 'X-Ray →'}</button>
+              </div>
+              <div class="bento-list">${routesHtml}</div>
+            </div>
+          </div>
+        `;
+        $('snapToXray').addEventListener('click', () => loadXray());
+        $('snapToTraces').addEventListener('click', () => (traces.routes || []).length ? loadRouteTraces() : loadXray());
+        snap.querySelectorAll('.snap-graph-btn').forEach(el => el.addEventListener('click', () => openGraphExplorer(repo, el.dataset.symbol, el)));
+        snap.querySelectorAll('.snap-ask-btn').forEach(el => el.addEventListener('click', () => { $('query').value = `Who calls ${el.dataset.name}?`; investigate(); }));
+        snap.querySelectorAll('.snap-file-btn').forEach(el => el.addEventListener('click', () => openFileDrawer(repo, el.dataset.path, el.dataset.commit, Number(el.dataset.start), Number(el.dataset.end))));
+      } catch {
+        pulse.hidden = true;
+        snap.hidden = false;
+        snap.innerHTML = '<div class="empty-state">No indexed commits yet for this repository. Click <strong>Time Machine</strong> or <strong>+ Add repository</strong> to index a commit.</div>';
+      }
     }
+
+    function closeFileDrawer() {
+      $('fileDrawer').hidden = true;
+      $('fileBackdrop').hidden = true;
+    }
+
+    async function openFileDrawer(repo, path, commitHash = null, startLine = null, endLine = null) {
+      if (!repo || !path) return;
+      setStatus(`Loading ${path}…`);
+      try {
+        const params = new URLSearchParams({ path });
+        if (commitHash) params.set('commit', commitHash);
+        const file = await request(`${api}/repositories/${repo}/file?${params.toString()}`);
+        $('fileDrawerMeta').innerHTML = `<span class="tag is-link is-light">${escapeHtml(file.language)}</span><span>commit ${escapeHtml((file.commit_hash || '').slice(0, 12))}</span>${startLine ? `<span>lines ${startLine}–${endLine || startLine}</span>` : ''}`;
+        $('fileDrawerPath').textContent = file.path;
+        const lines = file.content.split(/\r?\n/);
+        $('fileDrawerBody').innerHTML = lines.map((text, idx) => {
+          const ln = idx + 1;
+          const hi = startLine && ln >= startLine && ln <= (endLine || startLine);
+          return `<div class="file-line${hi ? ' is-highlighted' : ''}" data-line="${ln}"><span class="file-ln">${ln}</span><span class="file-code">${escapeHtml(text || ' ')}</span></div>`;
+        }).join('');
+        $('fileBackdrop').hidden = false;
+        $('fileDrawer').hidden = false;
+        const targetEl = $('fileDrawerBody').querySelector('.file-line.is-highlighted');
+        if (targetEl) targetEl.scrollIntoView({ block: 'center' });
+        setStatus(`Viewing ${file.path} at commit ${(file.commit_hash || '').slice(0, 12)}.`);
+      } catch (error) { setStatus(error.message); }
+    }
+
+    $('fileDrawerClose').addEventListener('click', closeFileDrawer);
+    $('fileBackdrop').addEventListener('click', closeFileDrawer);
+    $('fileDrawerJump').addEventListener('click', () => {
+      const targetEl = $('fileDrawerBody').querySelector('.file-line.is-highlighted');
+      if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    function openAddRepoModal() { $('addRepoBackdrop').hidden = false; $('addRepoModal').hidden = false; $('repoName').focus(); }
+    function closeAddRepoModal() { $('addRepoBackdrop').hidden = true; $('addRepoModal').hidden = true; }
+    $('openAddRepo').addEventListener('click', openAddRepoModal);
+    $('closeAddRepo').addEventListener('click', closeAddRepoModal);
+    $('addRepoBackdrop').addEventListener('click', closeAddRepoModal);
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') {
+        if (!$('fileDrawer').hidden) closeFileDrawer();
+        if (!$('addRepoModal').hidden) closeAddRepoModal();
+      }
+    });
+
     async function search() {
       const repo = $('repository').value, q = $('query').value.trim();
       if (!repo || q.length < 2) { setStatus('Choose a repository and enter at least two characters.'); return; }
-      $('search').disabled = true; $('results').replaceChildren(); setStatus('Searching indexed source…');
+      switchTab('explore');
+      $('search').disabled = true; $('results').replaceChildren(); $('investigation').hidden = true; $('repoSnapshot').hidden = true;
+      setStatus('Searching indexed source…');
       try {
         const data = await request(`${api}/repositories/${repo}/search?q=${encodeURIComponent(q)}`);
-        setStatus(`${data.results.length} evidence result${data.results.length === 1 ? '' : 's'} for “${q}”`);
-        if (!data.results.length) { $('results').innerHTML = '<article class="muted">No matching indexed source found.</article>'; return; }
-        data.results.forEach((hit, index) => {
+        const channels = Object.entries(data.channels || {}).map(([name, state]) => `${name.replaceAll('_', ' ')}: ${state}`).join(' · ');
+        setStatus(`${data.results.length} evidence result${data.results.length === 1 ? '' : 's'} for “${q}”${channels ? ` · ${channels}` : ''}`);
+        if (!data.results.length) {
+          $('results').innerHTML = '<div class="empty-state">No matching indexed source found. Try a symbol name or click <strong>Back to overview</strong>. <div class="mt-3"><button type="button" class="button is-small is-light" id="backOverview">Back to overview</button></div></div>';
+          $('backOverview').addEventListener('click', () => { $('results').replaceChildren(); $('repoSnapshot').hidden = false; });
+          return;
+        }
+        const grid = document.createElement('div');
+        grid.className = 'results-grid';
+        data.results.forEach(hit => {
           const card = document.createElement('article');
-          card.innerHTML = `<div class="meta"><span class="badge">${escapeHtml(hit.kind)}</span><span>${escapeHtml(hit.path)}:${hit.start_line}–${hit.end_line}</span><span>commit ${escapeHtml(hit.commit_hash.slice(0,12))}</span></div><h2>${escapeHtml(hit.name || hit.path)}</h2><pre>${escapeHtml(hit.source)}</pre>${hit.symbol_id ? `<button class="secondary callers" data-symbol="${escapeHtml(hit.symbol_id)}">Show callers</button><div class="caller" hidden></div><button class="secondary graph-button" data-symbol="${escapeHtml(hit.symbol_id)}">Explore relationships</button><div class="graph-result" hidden></div>` : ''}`;
+          card.className = 'result-card';
+          card.innerHTML = `<div class="meta"><span class="tag is-link is-light">${escapeHtml(hit.kind)}</span><span>${escapeHtml(hit.path)}:${hit.start_line}–${hit.end_line}</span><span>commit ${escapeHtml(hit.commit_hash.slice(0,12))}</span></div><h2 class="title is-6 result-title">${escapeHtml(hit.name || hit.path)}</h2><pre class="code-snippet">${escapeHtml(hit.source)}</pre><div class="buttons are-small result-actions">${hit.symbol_id ? `<button class="button is-light callers" data-symbol="${escapeHtml(hit.symbol_id)}">Show callers</button><button class="button is-light graph-button" data-symbol="${escapeHtml(hit.symbol_id)}">Explore relationships</button>` : ''}<button class="button is-light view-file-button">View full file</button></div>${hit.symbol_id ? '<div class="caller" hidden></div>' : ''}`;
+          card.querySelector('.view-file-button').addEventListener('click', () => openFileDrawer(repo, hit.path, hit.commit_hash, hit.start_line, hit.end_line));
           if (hit.symbol_id) {
             const button = card.querySelector('.callers'), callers = card.querySelector('.caller');
             button.addEventListener('click', async () => {
@@ -109,68 +579,791 @@
               } catch (error) { callers.hidden = false; callers.textContent = error.message; }
               finally { button.disabled = false; }
             });
-            const graphButton = card.querySelector('.graph-button'), graphPanel = card.querySelector('.graph-result');
-            graphButton.addEventListener('click', async () => {
-              graphButton.disabled = true;
-              try {
-                const graph = await request(`${api}/repositories/${repo}/symbols/${hit.symbol_id}/graph?depth=2&max_nodes=40`);
-                const byId = Object.fromEntries(graph.nodes.map(node => [node.id, node]));
-                graphPanel.hidden = false;
-                const rows = graph.edges.map(edge => {
-                  const source = byId[edge.source_symbol_id]?.name || 'Unknown symbol';
-                  const target = edge.target_symbol_id ? (byId[edge.target_symbol_id]?.name || 'Outside result limit') : 'Unresolved target';
-                  return `<div><strong>${escapeHtml(source)} → ${escapeHtml(target)}</strong><br><span class="muted">${escapeHtml(edge.kind)} · ${escapeHtml(edge.path)}:${edge.start_line} · ${escapeHtml(edge.confidence)} · ${escapeHtml(edge.evidence)}</span></div>`;
-                });
-                graphPanel.innerHTML = rows.length ? `${graph.truncated ? '<p class="muted">Traversal capped at 40 symbols or 2,000 edges.</p>' : ''}${rows.join('')}` : 'No indexed relationships within two hops.';
-              } catch (error) { graphPanel.hidden = false; graphPanel.textContent = error.message; }
-              finally { graphButton.disabled = false; }
-            });
+            card.querySelector('.graph-button').addEventListener('click', e => openGraphExplorer(repo, hit.symbol_id, e.currentTarget));
           }
-          $('results').append(card);
+          grid.append(card);
         });
+        $('results').append(grid);
       } catch (error) { setStatus(error.message); }
       finally { $('search').disabled = false; }
     }
+
     async function investigate() {
       const repo = $('repository').value, question = $('query').value.trim();
       if (!repo || question.length < 3) { setStatus('Choose a repository and enter a question of at least three characters.'); return; }
+      switchTab('explore');
       const button = $('ask'), panel = $('investigation');
-      button.disabled = true; panel.hidden = true; setStatus('Investigating the latest indexed commit…');
+      button.disabled = true; panel.hidden = true; $('results').replaceChildren(); $('repoSnapshot').hidden = true;
+      setStatus('Investigating the latest indexed commit…');
       try {
         const result = await request(`${api}/repositories/${repo}/investigations`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body:JSON.stringify({question, max_evidence:8})
         });
         panel.hidden = false;
-        const findings = result.findings.map(finding => `<article><div class="meta"><span class="badge">${escapeHtml(finding.kind)}</span><span>${escapeHtml(finding.path)}:${finding.start_line}–${finding.end_line}</span><span>commit ${escapeHtml(finding.commit_hash.slice(0,12))}</span><span>${escapeHtml(finding.confidence)}</span></div><h2>${escapeHtml(finding.title)}</h2><pre>${escapeHtml(finding.source)}</pre></article>`).join('');
+        const findings = result.findings.map((finding, idx) => `<article class="citation-card"><div class="meta"><span class="tag is-info is-light">${escapeHtml(finding.kind)}</span><span>${escapeHtml(finding.path)}:${finding.start_line}–${finding.end_line}</span><span>commit ${escapeHtml(finding.commit_hash.slice(0,12))}</span><span>${escapeHtml(finding.confidence)}</span></div><h2 class="title is-6 result-title">${escapeHtml(finding.title)}</h2><pre class="code-snippet">${escapeHtml(finding.source)}</pre><div class="buttons are-small result-actions"><button type="button" class="button is-light citation-file-btn" data-idx="${idx}">View full file</button></div></article>`).join('');
         const limitations = result.limitations.map(item => `<li>${escapeHtml(item)}</li>`).join('');
-        panel.innerHTML = `<div class="meta"><span class="badge">${escapeHtml(result.intent)}</span><span>commit ${escapeHtml(result.commit_hash.slice(0,12))}</span></div><p class="answer">${escapeHtml(result.answer)}</p>${findings || '<p class="muted">No citations found.</p>'}<details><summary>Scope and limitations</summary><ul>${limitations}</ul></details>`;
+        panel.innerHTML = `<div class="feature-header mb-1"><div class="meta"><span class="tag is-primary is-light">${escapeHtml(result.intent)}</span><span class="tag is-light">Evidence summary</span><span>commit ${escapeHtml(result.commit_hash.slice(0,12))}</span></div><button type="button" class="button is-small is-light" id="clearInvestigation">Back to overview</button></div><p class="answer">${escapeHtml(result.answer)}</p><div class="citation-grid">${findings || '<p class="has-text-grey">No citations found.</p>'}</div><details><summary>Scope and limitations</summary><ul>${limitations}</ul></details>`;
+        $('clearInvestigation').addEventListener('click', () => { panel.hidden = true; $('repoSnapshot').hidden = false; });
+        panel.querySelectorAll('.citation-file-btn').forEach(btn => {
+          const finding = result.findings[Number(btn.dataset.idx)];
+          if (finding) btn.addEventListener('click', () => openFileDrawer(repo, finding.path, finding.commit_hash, finding.start_line, finding.end_line));
+        });
         setStatus('Investigation complete. Findings are scoped to the displayed commit.');
       } catch (error) { panel.hidden = false; panel.textContent = error.message; setStatus('Investigation could not be completed.'); }
       finally { button.disabled = false; }
     }
+
+    const graphState = {
+      repo: null, rootId: null, depth: 2, data: null, mode: 'blast',
+      edgeKind: 'ALL', showUnresolved: false, expanded: false,
+      selectedNodeId: null, selectedEdgeId: null,
+      positions: {}, view: { x: 0, y: 0, k: 1 },
+    };
+
+    function shortLabel(name, max = 24) {
+      const value = String(name || '');
+      if (value.length <= max) return value;
+      const tail = value.split('.').slice(-2).join('.');
+      return tail.length <= max ? tail : `${tail.slice(0, max - 1)}…`;
+    }
+
+    function buildVisibleGraph() {
+      const data = graphState.data;
+      if (!data) return { nodes: [], edges: [], nodeById: {} };
+      const nodes = data.nodes.map(n => ({ ...n, virtual: false }));
+      const nodeById = Object.fromEntries(nodes.map(n => [n.id, n]));
+      const edges = [];
+      let ghostCount = 0;
+      const ghostKeys = {};
+
+      for (const edge of data.edges) {
+        if (graphState.edgeKind !== 'ALL' && edge.kind !== graphState.edgeKind) continue;
+        if (edge.target_symbol_id && nodeById[edge.source_symbol_id] && nodeById[edge.target_symbol_id]) {
+          edges.push(edge);
+        } else if (!edge.target_symbol_id && graphState.showUnresolved && nodeById[edge.source_symbol_id]) {
+          const ev = (edge.evidence || 'unresolved').trim().slice(0, 36);
+          const gKey = `${edge.kind}:${ev}`;
+          let ghostId = ghostKeys[gKey];
+          if (!ghostId) {
+            if (ghostCount >= 24) continue;
+            ghostId = `ghost:${ghostCount++}`;
+            ghostKeys[gKey] = ghostId;
+            const ghost = {
+              id: ghostId, name: ev || 'unresolved', kind: 'unresolved',
+              path: edge.path, language: 'external', start_line: edge.start_line,
+              end_line: edge.end_line, source: edge.evidence || '', virtual: true,
+            };
+            nodes.push(ghost);
+            nodeById[ghostId] = ghost;
+          }
+          edges.push({ ...edge, target_symbol_id: ghostId });
+        }
+      }
+      return { nodes, edges, nodeById };
+    }
+
+    function computeBlastMetrics(focusId, nodes, edges) {
+      const incoming = new Map(), outgoing = new Map();
+      for (const n of nodes) { incoming.set(n.id, []); outgoing.set(n.id, []); }
+      for (const e of edges) {
+        if (incoming.has(e.target_symbol_id)) incoming.get(e.target_symbol_id).push(e.source_symbol_id);
+        if (outgoing.has(e.source_symbol_id)) outgoing.get(e.source_symbol_id).push(e.target_symbol_id);
+      }
+      const bfs = (start, adj) => {
+        const dist = new Map([[start, 0]]);
+        const queue = [start];
+        while (queue.length) {
+          const cur = queue.shift(), d = dist.get(cur);
+          for (const nxt of (adj.get(cur) || [])) {
+            if (!dist.has(nxt)) { dist.set(nxt, d + 1); queue.push(nxt); }
+          }
+        }
+        dist.delete(start);
+        return dist;
+      };
+      const upstream = bfs(focusId, incoming);
+      const downstream = bfs(focusId, outgoing);
+      const directCallers = edges.filter(e => e.target_symbol_id === focusId && e.kind === 'CALLS').length;
+      const impactedFiles = new Set([focusId, ...upstream.keys()].map(id => nodes.find(n => n.id === id)?.path).filter(Boolean));
+      return { upstream, downstream, directCallers, impactedFiles };
+    }
+
+    function layoutGraph(rootId, nodes, edges, metrics) {
+      const cols = new Map();
+      for (const n of nodes) {
+        let col = 1;
+        if (n.id === rootId) col = 0;
+        else if (metrics.upstream.has(n.id)) col = -metrics.upstream.get(n.id);
+        else if (metrics.downstream.has(n.id)) col = metrics.downstream.get(n.id);
+        if (!cols.has(col)) cols.set(col, []);
+        cols.get(col).push(n);
+      }
+      const pos = {};
+      const colW = 248, rowH = 74;
+      for (const [col, list] of cols.entries()) {
+        list.sort((a, b) => a.path.localeCompare(b.path) || a.start_line - b.start_line || a.name.localeCompare(b.name));
+        const startY = -((list.length - 1) * rowH) / 2;
+        list.forEach((n, idx) => { pos[n.id] = { x: col * colW, y: startY + idx * rowH }; });
+      }
+      graphState.positions = pos;
+    }
+
+    function nodeColors(node, focusId, metrics) {
+      if (node.virtual) return { fill: '#f8fafc', stroke: '#94a3b8', text: '#475569', dash: '4 3' };
+      if (graphState.mode === 'kind') {
+        const palette = {
+          function: { fill: '#eef2ff', stroke: '#5b54d6', text: '#1e1b4b' },
+          method: { fill: '#f0f9ff', stroke: '#0284c7', text: '#0c4a6e' },
+          class: { fill: '#fdf4ff', stroke: '#a21caf', text: '#4a044e' },
+          module: { fill: '#f1f5f9', stroke: '#64748b', text: '#1e293b' },
+          interface: { fill: '#ecfdf5', stroke: '#059669', text: '#064e3b' },
+        };
+        return palette[node.kind] || { fill: '#ffffff', stroke: '#64748b', text: '#17213b' };
+      }
+      if (node.id === focusId) return { fill: '#5b54d6', stroke: '#312e81', text: '#ffffff' };
+      const up = metrics.upstream.get(node.id);
+      if (up === 1) return { fill: '#fff1f2', stroke: '#e11d48', text: '#881337' };
+      if (up === 2) return { fill: '#fffbeb', stroke: '#d97706', text: '#78350f' };
+      if (up >= 3) return { fill: '#fefce8', stroke: '#ca8a04', text: '#713f12' };
+      const down = metrics.downstream.get(node.id);
+      if (down >= 1) return { fill: '#eff6ff', stroke: '#2563eb', text: '#1e3a8a' };
+      return { fill: '#ffffff', stroke: '#cbd5e1', text: '#475569' };
+    }
+
+    function edgePathD(p1, p2, sameNode) {
+      const hw = 92, hh = 25;
+      if (sameNode) return `M ${p1.x - 24} ${p1.y - hh} C ${p1.x - 36} ${p1.y - hh - 44}, ${p1.x + 36} ${p1.y - hh - 44}, ${p1.x + 24} ${p1.y - hh}`;
+      if (p2.x > p1.x + 30) {
+        const sx = p1.x + hw, sy = p1.y, tx = p2.x - hw, ty = p2.y;
+        const dx = Math.max(40, (tx - sx) * 0.48);
+        return `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+      }
+      const dir = p1.y <= p2.y ? -1 : 1;
+      const sx = p1.x, sy = p1.y + dir * hh, tx = p2.x, ty = p2.y + dir * hh;
+      const arch = Math.max(48, Math.abs(p1.x - p2.x) * 0.25);
+      return `M ${sx} ${sy} C ${sx} ${sy + dir * arch}, ${tx} ${ty + dir * arch}, ${tx} ${ty}`;
+    }
+
+    function fitGraphView(nodes) {
+      const svg = $('graphSvg');
+      if (!svg || !nodes.length) return;
+      const rect = svg.getBoundingClientRect();
+      const w = rect.width || 880, h = rect.height || 520;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const n of nodes) {
+        const p = graphState.positions[n.id];
+        if (!p) continue;
+        minX = Math.min(minX, p.x - 105); maxX = Math.max(maxX, p.x + 105);
+        minY = Math.min(minY, p.y - 36); maxY = Math.max(maxY, p.y + 36);
+      }
+      const bw = Math.max(120, maxX - minX), bh = Math.max(100, maxY - minY);
+      const k = Math.max(0.35, Math.min(1.15, Math.min((w - 48) / bw, (h - 56) / bh)));
+      graphState.view = { k, x: w / 2 - ((minX + maxX) / 2) * k, y: h / 2 - ((minY + maxY) / 2) * k };
+      const vp = $('graphViewport');
+      if (vp) vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`);
+    }
+
+    function renderGraphExplorer(resetLayout = false) {
+      const container = $('graphExplorer');
+      const data = graphState.data;
+      if (!data) {
+        container.innerHTML = '<div class="empty-state">Pick any symbol from <strong>Ask &amp; Search</strong>, <strong>Route Traces</strong>, <strong>Time Machine</strong>, or <strong>Codebase X-Ray</strong> to launch its interactive graph.</div>';
+        return;
+      }
+      container.classList.toggle('is-expanded', graphState.expanded);
+
+      const { nodes, edges, nodeById } = buildVisibleGraph();
+      const focusId = nodeById[graphState.selectedNodeId] ? graphState.selectedNodeId : data.root_symbol_id;
+      graphState.selectedNodeId = focusId;
+      const metrics = computeBlastMetrics(focusId, nodes, edges);
+      if (resetLayout || !graphState.positions[focusId]) layoutGraph(data.root_symbol_id, nodes, edges, metrics);
+
+      const rootNode = nodeById[data.root_symbol_id];
+      const focusNode = nodeById[focusId];
+      const selectedEdge = edges.find(e => e.id === graphState.selectedEdgeId) || null;
+      const activeIds = new Set([focusId, ...metrics.upstream.keys(), ...metrics.downstream.keys()]);
+
+      let roleLabel = 'Selected symbol';
+      if (focusId === data.root_symbol_id) roleLabel = 'Root symbol';
+      else if (metrics.upstream.has(focusId)) roleLabel = `Upstream +${metrics.upstream.get(focusId)} hop`;
+
+      container.innerHTML = `
+        <div class="graph-header">
+          <div>
+            <div class="meta">
+              <span class="tag is-primary is-light">Interactive Graph</span>
+              <span class="tag is-light">${escapeHtml(data.graph_backend)}</span>
+              <span>commit ${escapeHtml(data.commit_hash.slice(0, 12))}</span>
+              ${data.truncated ? '<span class="tag is-warning is-light">Capped</span>' : ''}
+            </div>
+            <h3 class="title is-5 graph-title">${escapeHtml(rootNode?.name || 'Symbol graph')}</h3>
+          </div>
+          <div class="buttons are-small mb-0">
+            <button type="button" class="button is-light" id="graphExpand">${graphState.expanded ? 'Exit fullscreen' : 'Fullscreen'}</button>
+          </div>
+        </div>
+        <div class="graph-toolbar">
+          <div class="graph-controls">
+            <button type="button" class="button is-small ${graphState.mode === 'blast' ? 'is-active' : 'is-light'}" id="modeBlast">Blast Radius</button>
+            <button type="button" class="button is-small ${graphState.mode === 'kind' ? 'is-active' : 'is-light'}" id="modeKind">By Kind</button>
+            <div class="cm-select"><select id="graphDepth" aria-label="Graph depth">
+              <option value="1" ${graphState.depth === 1 ? 'selected' : ''}>1 hop</option>
+              <option value="2" ${graphState.depth === 2 ? 'selected' : ''}>2 hops</option>
+              <option value="3" ${graphState.depth === 3 ? 'selected' : ''}>3 hops</option>
+            </select></div>
+            <div class="cm-select"><select id="graphEdgeFilter" aria-label="Edge filter">
+              <option value="ALL" ${graphState.edgeKind === 'ALL' ? 'selected' : ''}>All edges</option>
+              <option value="CALLS" ${graphState.edgeKind === 'CALLS' ? 'selected' : ''}>CALLS only</option>
+              <option value="IMPORTS" ${graphState.edgeKind === 'IMPORTS' ? 'selected' : ''}>IMPORTS only</option>
+            </select></div>
+            <label class="checkbox is-size-7 has-text-grey-dark ml-1">
+              <input type="checkbox" id="graphUnresolved" ${graphState.showUnresolved ? 'checked' : ''}> Unresolved
+            </label>
+          </div>
+          <div class="graph-controls">
+            <button type="button" class="button is-small is-light" id="zoomIn" title="Zoom in">+</button>
+            <button type="button" class="button is-small is-light" id="zoomOut" title="Zoom out">−</button>
+            <button type="button" class="button is-small is-light" id="zoomFit">Fit</button>
+            <button type="button" class="button is-small is-light" id="graphRelayout">Reset</button>
+          </div>
+        </div>
+        <div class="graph-stats">
+          <span class="stat-pill is-info">Nodes: ${nodes.length} · Edges: ${edges.length}</span>
+          <span class="stat-pill is-danger">Direct callers: ${metrics.directCallers}</span>
+          <span class="stat-pill is-warn">Upstream blast radius: ${metrics.upstream.size}</span>
+          <span class="stat-pill">Callees / refs: ${metrics.downstream.size}</span>
+          <span class="stat-pill">Affected files: ${metrics.impactedFiles.size}</span>
+        </div>
+        <div class="graph-shell">
+          <div class="graph-canvas-wrap">
+            <svg class="graph-svg" id="graphSvg" role="img" aria-label="Symbol relationship graph">
+              <defs>
+                <marker id="arrowDefault" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+                <marker id="arrowUpstream" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/></marker>
+                <marker id="arrowDownstream" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+              </defs>
+              <g id="graphViewport"></g>
+            </svg>
+            <div class="graph-legend">
+              ${graphState.mode === 'kind' ? `
+                <span><i class="legend-dot" style="background:#5b54d6"></i>Function</span>
+                <span><i class="legend-dot" style="background:#0284c7"></i>Method</span>
+                <span><i class="legend-dot" style="background:#a21caf"></i>Class</span>
+                <span><i class="legend-dot" style="background:#64748b"></i>Module</span>
+                <span><i class="legend-dot" style="background:#059669"></i>Interface</span>
+              ` : `
+                <span><i class="legend-dot" style="background:#5b54d6"></i>Focus</span>
+                <span><i class="legend-dot" style="background:#e11d48"></i>+1 Caller</span>
+                <span><i class="legend-dot" style="background:#d97706"></i>+2+ Upstream</span>
+                <span><i class="legend-dot" style="background:#2563eb"></i>Callee</span>
+              `}
+              <span>Drag node · Double-click to re-center</span>
+            </div>
+          </div>
+          <aside class="graph-inspector">
+            ${selectedEdge ? `
+              <div class="meta"><span class="tag is-warning is-light">${escapeHtml(selectedEdge.kind)}</span><span>${escapeHtml(selectedEdge.confidence)}</span></div>
+              <div><strong>${escapeHtml(nodeById[selectedEdge.source_symbol_id]?.name || '')}</strong> → <strong>${escapeHtml(nodeById[selectedEdge.target_symbol_id]?.name || '')}</strong></div>
+              <div class="muted is-size-7">${escapeHtml(selectedEdge.path)}:${selectedEdge.start_line}–${selectedEdge.end_line}</div>
+              <pre class="code-snippet">${escapeHtml(selectedEdge.evidence)}</pre>
+            ` : focusNode ? `
+              <div class="meta"><span class="tag is-link is-light">${escapeHtml(focusNode.kind)}</span><span class="tag is-light">${escapeHtml(roleLabel)}</span></div>
+              <div style="font-weight:700; overflow-wrap:anywhere;">${escapeHtml(focusNode.name)}</div>
+              <div class="muted is-size-7">${escapeHtml(focusNode.path)}:${focusNode.start_line}–${focusNode.end_line}</div>
+              ${!focusNode.virtual ? `
+                <div class="buttons are-small mb-0">
+                  <button type="button" class="button is-primary" id="recenterNode">Re-center</button>
+                  <button type="button" class="button is-light" id="askImpactNode">Ask impact</button>
+                  <button type="button" class="button is-light" id="viewFileNode">View file</button>
+                </div>
+              ` : '<div class="muted is-size-7">External or unresolved target from parser evidence.</div>'}
+              <pre class="code-snippet">${escapeHtml(focusNode.source || '(no source excerpt)')}</pre>
+            ` : '<div class="muted">Click any node or edge to inspect evidence.</div>'}
+          </aside>
+        </div>
+      `;
+
+      const vp = $('graphViewport');
+      const ns = 'http://www.w3.org/2000/svg';
+      const edgeElements = new Map();
+
+      for (const edge of edges) {
+        const p1 = graphState.positions[edge.source_symbol_id], p2 = graphState.positions[edge.target_symbol_id];
+        if (!p1 || !p2) continue;
+        const isUp = edge.target_symbol_id === focusId || (metrics.upstream.has(edge.source_symbol_id) && (metrics.upstream.has(edge.target_symbol_id) || edge.target_symbol_id === focusId));
+        const isDown = edge.source_symbol_id === focusId || metrics.downstream.has(edge.source_symbol_id);
+        const dimmed = graphState.mode === 'blast' && !(activeIds.has(edge.source_symbol_id) && activeIds.has(edge.target_symbol_id));
+        let stroke = '#94a3b8', marker = 'url(#arrowDefault)', sw = 1.6;
+        if (edge.id === graphState.selectedEdgeId) { stroke = '#17213b'; sw = 2.8; }
+        else if (graphState.mode === 'blast' && isUp) { stroke = '#e11d48'; marker = 'url(#arrowUpstream)'; sw = 2; }
+        else if (graphState.mode === 'blast' && isDown) { stroke = '#4f46e5'; marker = 'url(#arrowDownstream)'; sw = 1.9; }
+
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('class', `graph-edge${dimmed ? ' is-dimmed' : ''}`);
+        path.setAttribute('d', edgePathD(p1, p2, edge.source_symbol_id === edge.target_symbol_id));
+        path.setAttribute('stroke', stroke);
+        path.setAttribute('stroke-width', String(sw));
+        if (edge.kind === 'IMPORTS' || nodeById[edge.target_symbol_id]?.virtual) path.setAttribute('stroke-dasharray', '5 4');
+        path.setAttribute('marker-end', marker);
+        const title = document.createElementNS(ns, 'title');
+        title.textContent = `${edge.kind} (${edge.confidence}): ${edge.evidence}`;
+        path.appendChild(title);
+        path.addEventListener('click', ev => { ev.stopPropagation(); graphState.selectedEdgeId = edge.id; renderGraphExplorer(false); });
+        vp.appendChild(path);
+        edgeElements.set(edge.id, { path, edge });
+      }
+
+      const updateEdges = () => {
+        for (const { path, edge } of edgeElements.values()) {
+          const p1 = graphState.positions[edge.source_symbol_id], p2 = graphState.positions[edge.target_symbol_id];
+          if (p1 && p2) path.setAttribute('d', edgePathD(p1, p2, edge.source_symbol_id === edge.target_symbol_id));
+        }
+      };
+
+      for (const node of nodes) {
+        const p = graphState.positions[node.id];
+        if (!p) continue;
+        const colors = nodeColors(node, focusId, metrics);
+        const dimmed = graphState.mode === 'blast' && !activeIds.has(node.id);
+        const g = document.createElementNS(ns, 'g');
+        g.setAttribute('class', `graph-node${dimmed ? ' is-dimmed' : ''}`);
+        g.setAttribute('transform', `translate(${p.x} ${p.y})`);
+
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', '-92'); rect.setAttribute('y', '-25');
+        rect.setAttribute('width', '184'); rect.setAttribute('height', '50');
+        rect.setAttribute('rx', '10');
+        rect.setAttribute('fill', colors.fill);
+        rect.setAttribute('stroke', colors.stroke);
+        rect.setAttribute('stroke-width', node.id === focusId ? '2.5' : '1.4');
+        if (colors.dash) rect.setAttribute('stroke-dasharray', colors.dash);
+
+        const label = document.createElementNS(ns, 'text');
+        label.setAttribute('x', '-80'); label.setAttribute('y', '-3');
+        label.setAttribute('fill', colors.text);
+        label.setAttribute('font-size', '12');
+        label.setAttribute('font-weight', '700');
+        label.textContent = shortLabel(node.name, 22);
+
+        const sub = document.createElementNS(ns, 'text');
+        sub.setAttribute('x', '-80'); sub.setAttribute('y', '14');
+        sub.setAttribute('fill', node.id === focusId && graphState.mode === 'blast' ? '#e0e7ff' : '#64748b');
+        sub.setAttribute('font-size', '10.5');
+        const hopBadge = metrics.upstream.has(node.id) ? ` · +${metrics.upstream.get(node.id)} caller` : (metrics.downstream.has(node.id) ? ` · +${metrics.downstream.get(node.id)} callee` : '');
+        sub.textContent = `${node.kind}${hopBadge}`;
+
+        const title = document.createElementNS(ns, 'title');
+        title.textContent = `${node.name}\n${node.path}:${node.start_line}–${node.end_line}`;
+        g.append(rect, label, sub, title);
+
+        let dragStart = null, moved = false;
+        g.addEventListener('pointerdown', ev => { ev.stopPropagation(); dragStart = { clientX: ev.clientX, clientY: ev.clientY, x: p.x, y: p.y }; moved = false; g.setPointerCapture(ev.pointerId); });
+        g.addEventListener('pointermove', ev => {
+          if (!dragStart) return;
+          const dx = (ev.clientX - dragStart.clientX) / graphState.view.k;
+          const dy = (ev.clientY - dragStart.clientY) / graphState.view.k;
+          if (Math.hypot(dx, dy) > 3) moved = true;
+          p.x = dragStart.x + dx; p.y = dragStart.y + dy;
+          g.setAttribute('transform', `translate(${p.x} ${p.y})`);
+          updateEdges();
+        });
+        g.addEventListener('pointerup', () => {
+          if (!dragStart) return;
+          dragStart = null;
+          if (!moved) { graphState.selectedNodeId = node.id; graphState.selectedEdgeId = null; renderGraphExplorer(false); }
+        });
+        if (!node.virtual) g.addEventListener('dblclick', ev => { ev.stopPropagation(); openGraphExplorer(graphState.repo, node.id); });
+        vp.appendChild(g);
+      }
+
+      if (resetLayout) fitGraphView(nodes);
+      else vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`);
+
+      const svg = $('graphSvg');
+      let panStart = null;
+      svg.addEventListener('pointerdown', ev => {
+        if (ev.target !== svg) return;
+        panStart = { clientX: ev.clientX, clientY: ev.clientY, vx: graphState.view.x, vy: graphState.view.y };
+        svg.classList.add('is-panning');
+        svg.setPointerCapture(ev.pointerId);
+      });
+      svg.addEventListener('pointermove', ev => {
+        if (!panStart) return;
+        graphState.view.x = panStart.vx + (ev.clientX - panStart.clientX);
+        graphState.view.y = panStart.vy + (ev.clientY - panStart.clientY);
+        vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`);
+      });
+      svg.addEventListener('pointerup', () => { panStart = null; svg.classList.remove('is-panning'); });
+      svg.addEventListener('wheel', ev => {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+        const rect = svg.getBoundingClientRect();
+        const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+        const nextK = Math.max(0.25, Math.min(2.5, graphState.view.k * factor));
+        graphState.view.x = mx - (mx - graphState.view.x) * (nextK / graphState.view.k);
+        graphState.view.y = my - (my - graphState.view.y) * (nextK / graphState.view.k);
+        graphState.view.k = nextK;
+        vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`);
+      }, { passive: false });
+
+      $('graphExpand').addEventListener('click', () => { graphState.expanded = !graphState.expanded; renderGraphExplorer(false); fitGraphView(nodes); });
+      $('modeBlast').addEventListener('click', () => { graphState.mode = 'blast'; renderGraphExplorer(false); });
+      $('modeKind').addEventListener('click', () => { graphState.mode = 'kind'; renderGraphExplorer(false); });
+      $('graphDepth').addEventListener('change', ev => { graphState.depth = Number(ev.target.value); openGraphExplorer(graphState.repo, graphState.rootId, null, graphState.selectedNodeId); });
+      $('graphEdgeFilter').addEventListener('change', ev => { graphState.edgeKind = ev.target.value; renderGraphExplorer(true); });
+      $('graphUnresolved').addEventListener('change', ev => { graphState.showUnresolved = ev.target.checked; renderGraphExplorer(true); });
+      $('zoomIn').addEventListener('click', () => { graphState.view.k = Math.min(2.5, graphState.view.k * 1.18); vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`); });
+      $('zoomOut').addEventListener('click', () => { graphState.view.k = Math.max(0.25, graphState.view.k * 0.85); vp.setAttribute('transform', `translate(${graphState.view.x} ${graphState.view.y}) scale(${graphState.view.k})`); });
+      $('zoomFit').addEventListener('click', () => fitGraphView(nodes));
+      $('graphRelayout').addEventListener('click', () => renderGraphExplorer(true));
+      if ($('recenterNode')) $('recenterNode').addEventListener('click', () => openGraphExplorer(graphState.repo, focusNode.id));
+      if ($('askImpactNode')) $('askImpactNode').addEventListener('click', () => {
+        $('query').value = `What is the impact of changing ${focusNode.name}?`;
+        graphState.expanded = false;
+        container.classList.remove('is-expanded');
+        investigate();
+      });
+      if ($('viewFileNode')) $('viewFileNode').addEventListener('click', () => openFileDrawer(graphState.repo, focusNode.path, data.commit_hash, focusNode.start_line, focusNode.end_line));
+    }
+
+    async function openGraphExplorer(repo, symbolId, triggerButton, preserveSelectedId = null) {
+      if (triggerButton) triggerButton.disabled = true;
+      switchTab('graph');
+      setStatus('Loading interactive relationship graph…');
+      try {
+        const graph = await request(`${api}/repositories/${repo}/symbols/${symbolId}/graph?depth=${graphState.depth}&max_nodes=80`);
+        graphState.repo = repo;
+        graphState.rootId = symbolId;
+        graphState.data = graph;
+        graphState.selectedNodeId = preserveSelectedId || symbolId;
+        graphState.selectedEdgeId = null;
+        graphState.positions = {};
+        renderGraphExplorer(true);
+        setStatus(`Loaded graph: ${graph.nodes.length} symbols and ${graph.edges.length} relationship edges.`);
+      } catch (error) { setStatus(error.message); }
+      finally { if (triggerButton) triggerButton.disabled = false; }
+    }
+
+    async function loadRouteTraces() {
+      const repo = $('repository').value;
+      if (!repo) { setStatus('Select a repository first.'); return; }
+      switchTab('traces');
+      const btn = $('showTraces'), panel = $('featurePanel');
+      btn.disabled = true; setStatus('Tracing API routes, cross-file callees, and tests…');
+      try {
+        const data = await request(`${api}/repositories/${repo}/traces`);
+        const cards = (data.routes || []).map(item => {
+          const methodColor = item.method === 'GET' ? 'is-info' : (item.method === 'POST' ? 'is-primary' : (item.method === 'DELETE' ? 'is-danger' : 'is-warning'));
+          const callees = item.callees.length
+            ? item.callees.map(c => `<button type="button" class="trace-chip trace-graph-btn" data-symbol="${escapeHtml(c.symbol_id)}" title="${escapeHtml(c.path)}:${c.start_line} (${escapeHtml(c.confidence)})">→ ${escapeHtml(c.name)} <span class="muted">(${escapeHtml(c.path.split('/').pop())})</span></button>`).join('')
+            : '<span class="muted is-size-7">No downstream indexed callees</span>';
+          const tests = item.tests.length
+            ? item.tests.map(t => `<button type="button" class="trace-chip is-test trace-graph-btn" data-symbol="${escapeHtml(t.symbol_id)}" title="${escapeHtml(t.path)}:${t.start_line} (${escapeHtml(t.evidence_type)})">✓ ${escapeHtml(t.name)}</button>`).join('')
+            : '<span class="muted is-size-7">No matched tests</span>';
+          return `
+            <article class="trace-card">
+              <div class="trace-route">
+                <span class="tag ${methodColor} is-light">${escapeHtml(item.method)}</span>
+                <span>${escapeHtml(item.route)}</span>
+                <button type="button" class="button is-small is-light ml-auto trace-graph-btn" data-symbol="${escapeHtml(item.handler.symbol_id)}">Graph</button>
+              </div>
+              <div class="muted is-size-7 mt-1">Handler: <strong>${escapeHtml(item.handler.name)}</strong> (${escapeHtml(item.handler.path)}:${item.handler.start_line}–${item.handler.end_line})</div>
+              <div class="trace-chain">${callees}</div>
+              <div class="trace-chain">${tests}</div>
+            </article>
+          `;
+        }).join('');
+        panel.innerHTML = `
+          <div class="feature-header">
+            <div><span class="tag is-link is-light">Route-to-Test Trace</span><span class="muted is-size-7 ml-2">commit ${escapeHtml(data.commit_hash.slice(0, 12))} · ${(data.routes || []).length} route(s)</span></div>
+          </div>
+          <div class="trace-list">${cards || '<div class="empty-state">No HTTP route decorators detected in this commit.</div>'}</div>
+        `;
+        panel.querySelectorAll('.trace-graph-btn').forEach(el => el.addEventListener('click', () => openGraphExplorer(repo, el.dataset.symbol, el)));
+        setStatus(`Found ${(data.routes || []).length} route trace(s) in commit ${data.commit_hash.slice(0, 12)}.`);
+      } catch (error) { setStatus(error.message); }
+      finally { btn.disabled = false; }
+    }
+
+    async function pollIngestion(jobId) {
+      let current = await request(`${api}/ingestions/${jobId}`);
+      while (current.state === 'queued' || current.state === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 900));
+        current = await request(`${api}/ingestions/${jobId}`);
+      }
+      if (current.state !== 'succeeded') throw new Error(current.error || 'Indexing failed.');
+      return current;
+    }
+
+    async function loadTimeMachine(baseCommit = null, targetCommit = null) {
+      const repo = $('repository').value;
+      if (!repo) { setStatus('Select a repository first.'); return; }
+      switchTab('diff');
+      const btn = $('showDiff'), panel = $('featurePanel');
+      btn.disabled = true; setStatus('Loading commit history and symbol diff…');
+      try {
+        const ingestions = (await request(`${api}/repositories/${repo}/ingestions`)).filter(i => i.state === 'succeeded' && i.commit_hash);
+        if (!ingestions.length) {
+          panel.innerHTML = '<div class="empty-state">No indexed commits yet for this repository.</div>';
+          setStatus('No indexed commits available.');
+          return;
+        }
+        const effectiveTarget = targetCommit || ingestions[0].commit_hash;
+        const effectiveBase = baseCommit || (ingestions[1]?.commit_hash || ingestions[0].commit_hash);
+        let diffData = null;
+        if (ingestions.length >= 2) {
+          diffData = await request(`${api}/repositories/${repo}/diff?base=${encodeURIComponent(effectiveBase)}&target=${encodeURIComponent(effectiveTarget)}`);
+        }
+        const optionsHtml = selected => ingestions.map(item => `<option value="${escapeHtml(item.commit_hash)}" ${item.commit_hash === selected ? 'selected' : ''}>${escapeHtml(item.commit_hash.slice(0, 10))} (${item.symbols_indexed} syms)</option>`).join('');
+        const summary = diffData?.summary || {};
+        const renderSymbolRows = (items, kindTag, badgeFn) => items.slice(0, 20).map(item => `
+          <div class="diff-row">
+            <div>
+              <span class="tag ${kindTag} is-light mr-1">${escapeHtml(item.kind)}</span>
+              <strong>${escapeHtml(item.name)}</strong>
+              <span class="muted">· ${escapeHtml(item.path)}:${item.start_line}–${item.end_line}</span>
+              ${badgeFn(item)}
+            </div>
+            ${item.symbol_id ? `<button type="button" class="button is-small is-light diff-graph-btn" data-symbol="${escapeHtml(item.symbol_id)}">Graph</button>` : ''}
+          </div>
+        `).join('');
+
+        panel.innerHTML = `
+          <div class="diff-controls">
+            <div class="diff-row-group">
+              <div class="field"><label class="label is-small" for="diffBase">Base commit</label><div class="control"><div class="cm-select"><select id="diffBase">${optionsHtml(effectiveBase)}</select></div></div></div>
+              <div class="field"><label class="label is-small" for="diffTarget">Target commit</label><div class="control"><div class="cm-select"><select id="diffTarget">${optionsHtml(effectiveTarget)}</select></div></div></div>
+              <button type="button" class="button is-small is-primary" id="runDiff" ${ingestions.length < 2 ? 'disabled' : ''}>Compare</button>
+              <div class="field"><label class="label is-small" for="diffIndexRef">Index another commit / ref</label><div class="control"><input class="input" id="diffIndexRef" placeholder="e.g. 2e4bbe4 or main"></div></div>
+              <button type="button" class="button is-small is-light" id="diffIndexBtn">Index &amp; compare</button>
+            </div>
+          </div>
+          ${diffData ? `
+            <div class="graph-stats">
+              <span class="stat-pill is-info">Files: +${summary.files_added} / ~${summary.files_modified} / -${summary.files_removed}</span>
+              <span class="stat-pill is-warn">Symbols added: +${summary.symbols_added}</span>
+              <span class="stat-pill">Symbols modified: ~${summary.symbols_modified}</span>
+              <span class="stat-pill is-danger">Symbols removed: -${summary.symbols_removed}</span>
+              <span class="stat-pill">Call edges: +${summary.edges_added} / -${summary.edges_removed}</span>
+            </div>
+            <div class="diff-columns">
+              <div class="diff-section">
+                <h4>Modified symbols &amp; caller drift (${summary.symbols_modified})</h4>
+                ${renderSymbolRows(diffData.symbols.modified, 'is-warning', item => {
+                  const delta = item.caller_delta > 0 ? `+${item.caller_delta}` : `${item.caller_delta}`;
+                  return `<span class="tag is-light ml-1">callers ${item.base_callers} → ${item.target_callers} (${delta})</span>`;
+                }) || '<div class="muted is-size-7">No modified symbols between these commits.</div>'}
+              </div>
+              <div class="diff-section">
+                <h4>Added symbols (${summary.symbols_added})</h4>
+                ${renderSymbolRows(diffData.symbols.added, 'is-success', item => `<span class="tag is-light ml-1">callers: ${item.target_callers}</span>`) || '<div class="muted is-size-7">No added symbols.</div>'}
+              </div>
+              <div class="diff-section">
+                <h4>Removed symbols (${summary.symbols_removed})</h4>
+                ${renderSymbolRows(diffData.symbols.removed, 'is-danger', item => `<span class="tag is-light ml-1">had ${item.base_callers} caller(s)</span>`) || '<div class="muted is-size-7">No removed symbols.</div>'}
+              </div>
+              <div class="diff-section">
+                <h4>Call edge changes (+${summary.edges_added} / -${summary.edges_removed})</h4>
+                ${[
+                  ...diffData.edges.added.slice(0, 12).map(e => `<div class="diff-row"><div><span class="tag is-success is-light mr-1">+CALLS</span><strong>${escapeHtml(e.source_name)} → ${escapeHtml(e.target_name)}</strong> <span class="muted">(${escapeHtml(e.source_path)}:${e.start_line} · ${escapeHtml(e.confidence)})</span></div><button type="button" class="button is-small is-light diff-graph-btn" data-symbol="${escapeHtml(e.target_symbol_id)}">Graph</button></div>`),
+                  ...diffData.edges.removed.slice(0, 12).map(e => `<div class="diff-row"><div><span class="tag is-danger is-light mr-1">−CALLS</span><strong>${escapeHtml(e.source_name)} → ${escapeHtml(e.target_name)}</strong> <span class="muted">(${escapeHtml(e.source_path)}:${e.start_line})</span></div></div>`),
+                ].join('') || '<div class="muted is-size-7">No resolved call-edge changes.</div>'}
+              </div>
+            </div>
+          ` : '<div class="empty-state">Only one commit is indexed so far. Enter a parent commit hash (e.g. <code>2e4bbe4</code>) above and click <strong>Index &amp; compare</strong>.</div>'}
+        `;
+        if ($('runDiff')) $('runDiff').addEventListener('click', () => loadTimeMachine($('diffBase').value, $('diffTarget').value));
+        $('diffIndexBtn').addEventListener('click', async () => {
+          const ref = $('diffIndexRef').value.trim();
+          if (!ref) { setStatus('Enter a commit hash or branch name to index.'); return; }
+          $('diffIndexBtn').disabled = true;
+          setStatus(`Indexing ${ref} for comparison…`);
+          try {
+            const job = await request(`${api}/repositories/${repo}/ingestions`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ref})});
+            const completed = await pollIngestion(job.id);
+            await loadTimeMachine(completed.commit_hash, effectiveTarget);
+          } catch (error) { setStatus(error.message); }
+          finally { if ($('diffIndexBtn')) $('diffIndexBtn').disabled = false; }
+        });
+        panel.querySelectorAll('.diff-graph-btn').forEach(el => el.addEventListener('click', () => openGraphExplorer(repo, el.dataset.symbol, el)));
+        setStatus(diffData ? `Compared ${effectiveBase.slice(0, 12)} → ${effectiveTarget.slice(0, 12)}: +${summary.symbols_added} / ~${summary.symbols_modified} / -${summary.symbols_removed} symbols.` : 'Time Machine ready — index a second commit to diff.');
+      } catch (error) { setStatus(error.message); }
+      finally { btn.disabled = false; }
+    }
+
+    async function loadXray(commit = null) {
+      const repo = $('repository').value;
+      if (!repo) { setStatus('Select a repository first.'); return; }
+      switchTab('xray');
+      const btn = $('showXray'), panel = $('featurePanel');
+      btn.disabled = true; setStatus('Running Codebase X-Ray across indexed symbols and call edges…');
+      try {
+        const [data, ingestions] = await Promise.all([
+          request(`${api}/repositories/${repo}/xray${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`),
+          request(`${api}/repositories/${repo}/ingestions`),
+        ]);
+        const commits = ingestions.filter(i => i.state === 'succeeded' && i.commit_hash);
+        const ov = data.overview;
+        const langPalette = ['#5b54d6', '#0284c7', '#059669', '#d97706', '#e11d48', '#7c3aed'];
+        const maxIn = Math.max(1, ...(data.hubs || []).map(h => h.fan_in));
+        const maxHot = Math.max(1, ...(data.hotspots || []).map(h => h.fan_out * 8 + h.line_count));
+        const maxUnres = Math.max(1, ...(data.unresolved_files || []).map(f => f.unresolved_calls));
+        panel.innerHTML = `
+          <div class="feature-header">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="tag is-primary is-light">Codebase X-Ray</span>
+              <div class="cm-select"><select id="xrayCommit" aria-label="X-Ray commit" style="height:30px;font-size:12px;padding:0 8px;">${commits.map(c => `<option value="${escapeHtml(c.commit_hash)}" ${c.commit_hash === data.commit_hash ? 'selected' : ''}>commit ${escapeHtml(c.commit_hash.slice(0, 10))} (${c.symbols_indexed} syms)</option>`).join('')}</select></div>
+            </div>
+          </div>
+          <div class="graph-stats">
+            <span class="stat-pill is-info">Files: ${ov.files} · Symbols: ${ov.symbols}</span>
+            <span class="stat-pill">Resolved calls: ${ov.resolved_calls}</span>
+            <span class="stat-pill is-warn">Unresolved calls: ${ov.unresolved_calls}</span>
+            <span class="stat-pill is-danger">Orphan functions: ${ov.orphan_count}</span>
+          </div>
+          <div class="xray-bar">${data.languages.map((l, idx) => `<div style="width:${l.pct}%;background:${langPalette[idx % langPalette.length]}" title="${escapeHtml(l.language)}: ${l.files} files (${l.pct}%)"></div>`).join('')}</div>
+          <div class="meta">${data.languages.map((l, idx) => `<span><i class="legend-dot" style="background:${langPalette[idx % langPalette.length]}"></i>${escapeHtml(l.language)} ${l.pct}% (${l.files}f / ${l.symbols}s)</span>`).join('')}</div>
+          <div class="xray-grid">
+            <div class="xray-card">
+              <h4>Architectural Hubs (Highest Fan-In)</h4>
+              ${data.hubs.map(h => `
+                <div class="diff-row">
+                  <div>
+                    <strong>${escapeHtml(h.name)}</strong> <span class="tag is-info is-light">${h.fan_in} callers</span>
+                    <div class="muted is-size-7">${escapeHtml(h.path)}:${h.start_line} · ${h.fan_out} callees · ${h.line_count}L</div>
+                    <div class="meter-track"><div class="meter-fill" style="width:${Math.round(100 * h.fan_in / maxIn)}%"></div></div>
+                  </div>
+                  <button type="button" class="button is-small is-light xray-graph-btn" data-symbol="${escapeHtml(h.symbol_id)}">Graph</button>
+                </div>
+              `).join('') || '<div class="muted is-size-7">No resolved callers indexed yet.</div>'}
+            </div>
+            <div class="xray-card">
+              <h4>Complexity &amp; Fan-Out Hotspots</h4>
+              ${data.hotspots.map(h => `
+                <div class="diff-row">
+                  <div>
+                    <strong>${escapeHtml(h.name)}</strong> <span class="tag is-warning is-light">${h.line_count}L · ${h.fan_out} out</span>
+                    <div class="muted is-size-7">${escapeHtml(h.path)}:${h.start_line} · ${h.fan_in} callers</div>
+                    <div class="meter-track"><div class="meter-fill" style="width:${Math.round(100 * (h.fan_out * 8 + h.line_count) / maxHot)};background:#d97706"></div></div>
+                  </div>
+                  <button type="button" class="button is-small is-light xray-graph-btn" data-symbol="${escapeHtml(h.symbol_id)}">Graph</button>
+                </div>
+              `).join('') || '<div class="muted is-size-7">No symbols indexed.</div>'}
+            </div>
+            <div class="xray-card">
+              <h4>Orphan Radar (0 Indexed Callers)</h4>
+              <p class="muted is-size-7 mb-2">Excludes tests, routes, and dunder methods; may include CLI entry points or dynamic dispatch.</p>
+              ${data.orphans.slice(0, 8).map(o => `
+                <div class="diff-row">
+                  <div>
+                    <strong>${escapeHtml(o.name)}</strong> <span class="tag is-danger is-light">${o.line_count}L</span>
+                    <div class="muted is-size-7">${escapeHtml(o.path)}:${o.start_line}–${o.end_line}</div>
+                  </div>
+                  <button type="button" class="button is-small is-light xray-graph-btn" data-symbol="${escapeHtml(o.symbol_id)}">Graph</button>
+                </div>
+              `).join('') || '<div class="muted is-size-7">No orphan functions detected.</div>'}
+            </div>
+            <div class="xray-card">
+              <h4>Unresolved Call Density by File</h4>
+              ${data.unresolved_files.map(f => `
+                <div class="diff-row">
+                  <div style="width:100%">
+                    <strong>${escapeHtml(f.path)}</strong> <span class="muted">(${f.unresolved_calls} unresolved / ${f.resolved_calls} resolved)</span>
+                    <div class="meter-track"><div class="meter-fill" style="width:${Math.round(100 * f.unresolved_calls / maxUnres)};background:#e11d48"></div></div>
+                  </div>
+                  <button type="button" class="button is-small is-light xray-file-btn" data-path="${escapeHtml(f.path)}">File</button>
+                </div>
+              `).join('') || '<div class="muted is-size-7">Zero unresolved calls.</div>'}
+            </div>
+          </div>
+        `;
+        if ($('xrayCommit')) $('xrayCommit').addEventListener('change', ev => loadXray(ev.target.value));
+        panel.querySelectorAll('.xray-graph-btn').forEach(el => el.addEventListener('click', () => openGraphExplorer(repo, el.dataset.symbol, el)));
+        panel.querySelectorAll('.xray-file-btn').forEach(el => el.addEventListener('click', () => openFileDrawer(repo, el.dataset.path, data.commit_hash)));
+        setStatus(`X-Ray complete: ${ov.symbols} symbols across ${ov.files} files (${ov.resolved_calls} resolved, ${ov.orphan_count} orphan candidates).`);
+      } catch (error) { setStatus(error.message); }
+      finally { btn.disabled = false; }
+    }
+
+    $('tabExplore').addEventListener('click', () => switchTab('explore'));
+    $('tabGraph').addEventListener('click', () => {
+      switchTab('graph');
+      if (!graphState.data && cachedXray?.hubs?.length) openGraphExplorer($('repository').value, cachedXray.hubs[0].symbol_id);
+      else renderGraphExplorer(false);
+    });
     $('ask').addEventListener('click', investigate);
     $('search').addEventListener('click', search);
+    $('showTraces').addEventListener('click', loadRouteTraces);
+    $('showDiff').addEventListener('click', () => loadTimeMachine());
+    $('showXray').addEventListener('click', () => loadXray());
     $('query').addEventListener('keydown', event => { if (event.key === 'Enter') investigate(); });
-    $('repository').addEventListener('change', () => { $('results').replaceChildren(); $('investigation').hidden = true; });
+    $('repository').addEventListener('change', () => {
+      $('results').replaceChildren();
+      $('investigation').hidden = true;
+      graphState.data = null;
+      graphState.expanded = false;
+      switchTab('explore');
+      loadOverviewSnapshot();
+    });
+
     $('addRepo').addEventListener('click', async () => {
       const button = $('addRepo'); button.disabled = true;
       try {
         const repo = await request(`${api}/repositories`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:$('repoName').value.trim(), source_type:$('sourceType').value, source:$('source').value.trim()})});
         const job = await request(`${api}/repositories/${repo.id}/ingestions`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ref:$('ref').value.trim() || null})});
         setStatus('Indexing repository…');
-        let current = job;
-        while (current.state === 'queued' || current.state === 'running') {
-          await new Promise(resolve => setTimeout(resolve, 1200));
-          current = await request(`${api}/ingestions/${job.id}`);
-        }
-        if (current.state !== 'succeeded') throw new Error(current.error || 'Indexing failed.');
+        const current = await pollIngestion(job.id);
+        closeAddRepoModal();
         await loadRepositories(repo.id);
         setStatus(`Indexed ${current.files_indexed} files and ${current.symbols_indexed} symbols. Search is ready.`);
-        document.querySelector('details').open = false;
       } catch (error) { setStatus(error.message); }
       finally { button.disabled = false; }
     });
+
+    $('reindex').addEventListener('click', async () => {
+      const button = $('reindex'), repo = $('repository').value;
+      if (!repo) { setStatus('Select a repository first.'); return; }
+      button.disabled = true; setStatus('Rebuilding lexical and vector indexes for saved commits…');
+      try {
+        const result = await request(`${api}/repositories/${repo}/reindex`, {method:'POST'});
+        const states = result.results.map(item => `Resolved ${item.cross_file_resolved ?? 0} cross-file · OpenSearch ${item.opensearch}; Qdrant ${item.qdrant}; Neo4j ${item.neo4j}`);
+        setStatus(`Processed ${result.indexed_commits} commit(s). ${states.join(' · ')}`);
+        await loadOverviewSnapshot();
+      } catch (error) { setStatus(error.message); }
+      finally { button.disabled = false; }
+    });
+
+    let deleteArmed = false, deleteTimer = null;
+    function resetDeleteBtn() {
+      deleteArmed = false;
+      clearTimeout(deleteTimer);
+      $('deleteRepo').textContent = 'Remove';
+    }
+    $('deleteRepo').addEventListener('click', async () => {
+      const btn = $('deleteRepo'), repo = $('repository').value;
+      if (!repo) { setStatus('Select a repository first.'); return; }
+      if (!deleteArmed) {
+        deleteArmed = true;
+        btn.textContent = 'Confirm?';
+        deleteTimer = setTimeout(resetDeleteBtn, 4000);
+        return;
+      }
+      resetDeleteBtn();
+      btn.disabled = true;
+      try {
+        await request(`${api}/repositories/${repo}`, { method: 'DELETE' });
+        $('results').replaceChildren();
+        $('investigation').hidden = true;
+        graphState.data = null;
+        graphState.expanded = false;
+        switchTab('explore');
+        await loadRepositories();
+        setStatus('Repository removed.');
+      } catch (error) { setStatus(error.message); }
+      finally { btn.disabled = false; }
+    });
+
     loadRepositories().catch(error => setStatus(error.message));
   </script>
 </body>

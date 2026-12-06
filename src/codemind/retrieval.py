@@ -1,7 +1,7 @@
 """Optional OpenSearch and Qdrant adapters with Ollama embeddings."""
 
-import hashlib
 import base64
+import hashlib
 import json
 import logging
 from urllib.error import HTTPError, URLError
@@ -144,8 +144,14 @@ def index_graph(db: Session, ingestion: Ingestion) -> str:
         "MERGE (r:CodeRepository {id: $repository_id}) "
         "MERGE (r)-[:HAS_SNAPSHOT]->(s:CodeSnapshot {id: $ingestion_id}) "
         "SET s.commit_hash = $commit_hash, s.created_at = $created_at",
-        {"repository_id": ingestion.repository_id, "ingestion_id": ingestion.id,
-         "commit_hash": ingestion.commit_hash, "created_at": ingestion.completed_at.isoformat() if ingestion.completed_at else ""},
+        {
+            "repository_id": ingestion.repository_id,
+            "ingestion_id": ingestion.id,
+            "commit_hash": ingestion.commit_hash,
+            "created_at": (
+                ingestion.completed_at.isoformat() if ingestion.completed_at else ""
+            ),
+        },
     )
     for offset in range(0, len(symbols), 500):
         batch = symbols[offset : offset + 500]
@@ -205,7 +211,8 @@ def graph_edges_for_frontier(
         "WHERE source.id IN $frontier "
         "RETURN edge.id AS id, source.id AS source_symbol_id, null AS target_symbol_id, "
         "target.kind AS kind, target.confidence AS confidence, source.path AS path, "
-        "target.start_line AS start_line, target.end_line AS end_line, target.evidence AS evidence, "
+        "target.start_line AS start_line, target.end_line AS end_line, "
+        "target.evidence AS evidence, "
         "source.qualified_name AS source_name, source.kind AS source_kind, "
         "source.language AS source_language, source.start_line AS source_start_line, "
         "source.end_line AS source_end_line, source.path AS source_path, "
@@ -216,7 +223,7 @@ def graph_edges_for_frontier(
     )
     data = result.get("data", {})
     fields = data.get("fields", [])
-    return [dict(zip(fields, values)) for values in data.get("values", [])]
+    return [dict(zip(fields, values, strict=False)) for values in data.get("values", [])]
 
 
 def index_ingestion(db: Session, ingestion: Ingestion) -> dict[str, str]:
@@ -285,7 +292,8 @@ def index_ingestion(db: Session, ingestion: Ingestion) -> dict[str, str]:
             for offset in range(0, len(documents), 32):
                 batch = documents[offset : offset + 32]
                 texts = [
-                    f"{doc['path']} {doc['language']} {doc['name']} {doc['qualified_name']}\n{doc['source']}"
+                    f"{doc['path']} {doc['language']} {doc['name']} "
+                    f"{doc['qualified_name']}\n{doc['source']}"
                     for doc in batch
                 ]
                 vectors = _ollama_embeddings(texts)

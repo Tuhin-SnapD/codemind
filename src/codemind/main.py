@@ -1,35 +1,122 @@
-from contextlib import asynccontextmanager
+import json
 import logging
-from pathlib import Path
 import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
+from codemind.cicd_intel.workflows import analyze_cicd_intelligence, sync_repository_cicd
 from codemind.codeintel.analytics import analyze_codebase_xray, diff_ingestions
 from codemind.codeintel.resolver import extract_route_traces, resolve_cross_file_relationships
 from codemind.config import get_settings
-from codemind.db import Base, SessionLocal, engine, get_db
-from codemind.ingestion import IngestionError, ingest_repository
-from codemind.models import Ingestion, Relationship, Repository, SourceFile, Symbol
+from codemind.db import Base, engine, get_db
+from codemind.db import SessionLocal as SessionLocal  # noqa: F401 (monkeypatched by tests)
+from codemind.eng_intel.analyzer import analyze_engineering_intelligence, sync_codeowners
+from codemind.github.sync import extract_github_full_name, sync_repository_metadata
+from codemind.github.webhooks import (
+    WebhookVerificationError,
+    compute_webhook_signature,
+    ingest_webhook_event,
+)
+from codemind.ingestion import IngestionError
+from codemind.investigation.agent import run_investigation_agent
+from codemind.models import (
+    ArchitectureRule,
+    AuditEvent,
+    BackgroundJob,
+    CodeOwnershipRule,
+    DependencyManifestItem,
+    DependencyVulnerability,
+    EngineeringSnapshot,
+    GitHubBranch,
+    GitHubCheckRun,
+    GitHubCommit,
+    GitHubInstallation,
+    GitHubIssue,
+    GitHubPullRequest,
+    GitHubRelease,
+    IndexOutbox,
+    Ingestion,
+    Investigation,
+    Organization,
+    OrganizationMembership,
+    PRAnalysis,
+    Relationship,
+    Repository,
+    RepositoryPermission,
+    SourceFile,
+    Symbol,
+    WebhookDelivery,
+)
+from codemind.pr_intel.analyzer import analyze_pull_request_impact
+from codemind.pr_intel.checks import publish_pr_check_run
 from codemind.retrieval import (
     graph_edges_for_frontier,
-    index_ingestion,
     search_opensearch,
     search_qdrant,
 )
 from codemind.schemas import (
+    AIInvestigationCreate,
+    AIInvestigationRead,
+    ArchitectureRuleCreate,
+    ArchitectureRuleRead,
+    AuditEventRead,
+    BackgroundJobRead,
     CallerRead,
+    CICDIntelligenceRead,
+    CICDSyncRequest,
+    CodeOwnershipRuleRead,
+    CodeOwnersUpdate,
+    DependencyItemRead,
+    DependencyVulnerabilityRead,
+    EngineeringAnalyzeRequest,
+    EngineeringSnapshotRead,
+    GitHubBranchRead,
+    GitHubCheckRunRead,
+    GitHubCommitRead,
+    GitHubInstallationCreate,
+    GitHubInstallationRead,
+    GitHubIssueRead,
+    GitHubOverviewRead,
+    GitHubPullRequestRead,
+    GitHubReleaseRead,
+    IndexOutboxRead,
     IngestionCreate,
     IngestionRead,
+    InvestigationCitationRead,
     InvestigationCreate,
+    OrganizationCreate,
+    OrganizationRead,
+    PRAnalysisCreate,
+    PRAnalysisRead,
     RelationshipRead,
     RepositoryCreate,
+    RepositoryPermissionRead,
+    RepositoryPermissionSet,
     RepositoryRead,
+    SecurityOverviewRead,
+    SecurityScanRequest,
     SymbolRead,
+    UserRead,
+    WebhookDeliveryRead,
+    WebhookSimulatorRequest,
 )
+from codemind.security import (
+    AuthContext,
+    get_auth_context,
+    record_audit_event,
+    require_org_role,
+    require_repository_role,
+    visible_repositories_statement,
+)
+from codemind.security_intel.dependencies import scan_repository_security
+from codemind.worker import enqueue_job, process_ingestion_outbox, process_job_by_id
 
 
 @asynccontextmanager
@@ -49,6 +136,7 @@ app = FastAPI(
 _WEB_DIR = Path(__file__).with_name("web")
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 logger = logging.getLogger(__name__)
+app.mount("/static", StaticFiles(directory=str(_WEB_DIR)), name="static")
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -70,10 +158,71 @@ def ready(db: Session = Depends(get_db)):
     return {"status": "ready", "database": "connected"}
 
 
+@app.get("/api/v1/me", tags=["platform"])
+def get_me(auth: AuthContext = Depends(get_auth_context)):
+    return {
+        "user": UserRead.model_validate(auth.user).model_dump(),
+        "organization_roles": auth.org_roles,
+        "auth_mode": get_settings().auth_mode,
+        "dev_bypass": auth.is_dev_bypass,
+    }
+
+
+@app.get("/api/v1/organizations", response_model=list[OrganizationRead], tags=["platform"])
+def list_organizations(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    org_ids = list(auth.org_roles.keys())
+    if not org_ids:
+        return []
+    return list(
+        db.scalars(select(Organization).where(Organization.id.in_(org_ids)).order_by(Organization.name))
+    )
+
+
+@app.post(
+    "/api/v1/organizations", response_model=OrganizationRead, status_code=201, tags=["platform"]
+)
+def create_organization(
+    body: OrganizationCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    if db.scalar(select(Organization).where(Organization.slug == body.slug)) is not None:
+        raise HTTPException(status_code=409, detail="Organization slug already exists")
+    org = Organization(slug=body.slug, name=body.name)
+    db.add(org)
+    db.flush()
+    db.add(OrganizationMembership(organization_id=org.id, user_id=auth.user.id, role="admin"))
+    record_audit_event(
+        db,
+        action="organization.create",
+        resource_type="organization",
+        resource_id=org.id,
+        auth=auth,
+        organization_id=org.id,
+        metadata={"slug": org.slug},
+    )
+    db.commit()
+    db.refresh(org)
+    return org
+
+
 @app.post(
     "/api/v1/repositories", response_model=RepositoryRead, status_code=201, tags=["repositories"]
 )
-def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
+def create_repository(
+    body: RepositoryCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    org_id = body.organization_id
+    if org_id is not None:
+        require_org_role(db, auth, org_id, min_role="contributor")
+    elif auth.org_roles:
+        org_id = next(iter(auth.org_roles.keys()))
+
     if body.source_type == "github":
         from codemind.ingestion import _validate_source
 
@@ -82,25 +231,130 @@ def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
             _validate_source(candidate)
         except (IngestionError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    repository = Repository(name=body.name, source=body.source, source_type=body.source_type)
+    visibility = body.visibility or ("public" if body.source_type == "github" else "local")
+    repository = Repository(
+        organization_id=org_id,
+        name=body.name,
+        source=body.source,
+        source_type=body.source_type,
+        default_branch=body.default_branch,
+        visibility=visibility,
+    )
     db.add(repository)
+    db.flush()
+    db.add(
+        RepositoryPermission(
+            repository_id=repository.id,
+            principal_type="user",
+            principal_id=auth.user.id,
+            role="admin",
+        )
+    )
+    record_audit_event(
+        db,
+        action="repository.create",
+        resource_type="repository",
+        resource_id=repository.id,
+        auth=auth,
+        organization_id=org_id,
+        repository_id=repository.id,
+        metadata={"name": repository.name, "source_type": repository.source_type},
+    )
     db.commit()
     db.refresh(repository)
     return repository
 
 
 @app.get("/api/v1/repositories", response_model=list[RepositoryRead], tags=["repositories"])
-def list_repositories(db: Session = Depends(get_db)):
-    return list(db.scalars(select(Repository).order_by(Repository.created_at.desc())))
+def list_repositories(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return list(db.scalars(visible_repositories_statement(auth)))
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/permissions",
+    response_model=list[RepositoryPermissionRead],
+    tags=["platform"],
+)
+def list_repository_permissions(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    return list(
+        db.scalars(
+            select(RepositoryPermission).where(RepositoryPermission.repository_id == repository_id)
+        )
+    )
+
+
+@app.put(
+    "/api/v1/repositories/{repository_id}/permissions",
+    response_model=RepositoryPermissionRead,
+    tags=["platform"],
+)
+def set_repository_permission(
+    repository_id: str,
+    body: RepositoryPermissionSet,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    repo = require_repository_role(db, auth, repository_id, min_role="admin")
+    existing = db.scalar(
+        select(RepositoryPermission).where(
+            RepositoryPermission.repository_id == repository_id,
+            RepositoryPermission.principal_type == body.principal_type,
+            RepositoryPermission.principal_id == body.principal_id,
+        )
+    )
+    if existing is None:
+        existing = RepositoryPermission(
+            repository_id=repository_id,
+            principal_type=body.principal_type,
+            principal_id=body.principal_id,
+            role=body.role,
+        )
+        db.add(existing)
+    else:
+        existing.role = body.role
+    record_audit_event(
+        db,
+        action="repository.permission.set",
+        resource_type="repository_permission",
+        resource_id=repository_id,
+        auth=auth,
+        organization_id=repo.organization_id,
+        repository_id=repository_id,
+        metadata=body.model_dump(),
+    )
+    db.commit()
+    db.refresh(existing)
+    return existing
 
 
 @app.delete("/api/v1/repositories/{repository_id}", tags=["repositories"])
-def delete_repository(repository_id: str, db: Session = Depends(get_db)):
-    repository = db.get(Repository, repository_id)
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+def delete_repository(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    repository = require_repository_role(db, auth, repository_id, min_role="admin")
+    org_id = repository.organization_id
     ingestion_ids = select(Ingestion.id).where(Ingestion.repository_id == repository_id)
     db.execute(delete(Relationship).where(Relationship.ingestion_id.in_(ingestion_ids)))
+    record_audit_event(
+        db,
+        action="repository.delete",
+        resource_type="repository",
+        resource_id=repository_id,
+        auth=auth,
+        organization_id=org_id,
+        repository_id=repository_id,
+        metadata={"name": repository.name},
+    )
     db.delete(repository)
     db.commit()
     return {"deleted": True, "id": repository_id}
@@ -116,41 +370,177 @@ def start_ingestion(
     repository_id: str,
     body: IngestionCreate,
     background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    repository = db.get(Repository, repository_id)
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repository = require_repository_role(db, auth, repository_id, min_role="contributor")
+    if idempotency_key:
+        existing_job = db.scalar(
+            select(BackgroundJob).where(
+                BackgroundJob.idempotency_key == f"ingest:{repository_id}:{idempotency_key}"
+            )
+        )
+        if existing_job and existing_job.ingestion_id:
+            existing_ing = db.get(Ingestion, existing_job.ingestion_id)
+            if existing_ing is not None:
+                return existing_ing
+
     job = Ingestion(repository_id=repository_id, requested_ref=body.ref, state="queued")
     db.add(job)
     db.commit()
     db.refresh(job)
-    background_tasks.add_task(_run_ingestion, job.id)
+
+    scoped_key = f"ingest:{repository_id}:{idempotency_key}" if idempotency_key else None
+    durable = enqueue_job(
+        db,
+        job_type="ingest_repository",
+        payload={"repository_id": repository_id, "ingestion_id": job.id, "ref": body.ref},
+        repository_id=repository_id,
+        ingestion_id=job.id,
+        idempotency_key=scoped_key,
+    )
+    record_audit_event(
+        db,
+        action="ingestion.enqueue",
+        resource_type="ingestion",
+        resource_id=job.id,
+        auth=auth,
+        organization_id=repository.organization_id,
+        repository_id=repository_id,
+        metadata={"ref": body.ref, "job_id": durable.id},
+    )
+    db.commit()
+    if get_settings().worker_inline_fallback:
+        background_tasks.add_task(process_job_by_id, durable.id)
     return job
-
-
-def _run_ingestion(ingestion_id: str) -> None:
-    with SessionLocal() as session:
-        job = session.get(Ingestion, ingestion_id)
-        if job is not None and job.state == "queued":
-            indexed = ingest_repository(session, job)
-            if indexed.state == "succeeded":
-                index_ingestion(session, indexed)
 
 
 @app.get("/api/v1/ingestions/{ingestion_id}", response_model=IngestionRead, tags=["ingestions"])
-def get_ingestion(ingestion_id: str, db: Session = Depends(get_db)):
+def get_ingestion(
+    ingestion_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
     job = db.get(Ingestion, ingestion_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Ingestion not found")
+    require_repository_role(db, auth, job.repository_id, min_role="viewer")
     return job
 
 
+@app.get("/api/v1/jobs", response_model=list[BackgroundJobRead], tags=["platform"])
+def list_jobs(
+    repository_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    visible_ids = [r.id for r in db.scalars(visible_repositories_statement(auth))]
+    statement = select(BackgroundJob).order_by(BackgroundJob.created_at.desc()).limit(limit)
+    if repository_id:
+        require_repository_role(db, auth, repository_id, min_role="viewer")
+        statement = statement.where(BackgroundJob.repository_id == repository_id)
+    else:
+        statement = statement.where(
+            or_(
+                BackgroundJob.repository_id.in_(visible_ids) if visible_ids else False,
+                BackgroundJob.repository_id.is_(None),
+            )
+        )
+    return list(db.scalars(statement))
+
+
+@app.post("/api/v1/jobs/{job_id}/retry", response_model=BackgroundJobRead, tags=["platform"])
+def retry_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    job = db.get(BackgroundJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.repository_id:
+        require_repository_role(db, auth, job.repository_id, min_role="contributor")
+    job.state = "queued"
+    job.error = None
+    job.attempts = 0
+    job.locked_by = None
+    job.locked_at = None
+    job.completed_at = None
+    record_audit_event(
+        db,
+        action="job.retry",
+        resource_type="background_job",
+        resource_id=job.id,
+        auth=auth,
+        repository_id=job.repository_id,
+    )
+    db.commit()
+    db.refresh(job)
+    if get_settings().worker_inline_fallback:
+        background_tasks.add_task(process_job_by_id, job.id)
+    return job
+
+
+@app.get("/api/v1/outbox", response_model=list[IndexOutboxRead], tags=["platform"])
+def list_outbox(
+    repository_id: str | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    visible_ids = [r.id for r in db.scalars(visible_repositories_statement(auth))]
+    if repository_id:
+        require_repository_role(db, auth, repository_id, min_role="viewer")
+        target_repo_ids = [repository_id]
+    else:
+        target_repo_ids = visible_ids
+    if not target_repo_ids:
+        return []
+    return list(
+        db.scalars(
+            select(IndexOutbox)
+            .join(Ingestion, IndexOutbox.ingestion_id == Ingestion.id)
+            .where(Ingestion.repository_id.in_(target_repo_ids))
+            .order_by(IndexOutbox.created_at.desc())
+            .limit(limit)
+        )
+    )
+
+
+@app.get("/api/v1/audit-events", response_model=list[AuditEventRead], tags=["platform"])
+def list_audit_events(
+    repository_id: str | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    visible_ids = [r.id for r in db.scalars(visible_repositories_statement(auth))]
+    org_ids = list(auth.org_roles.keys())
+    statement = select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(limit)
+    if repository_id:
+        require_repository_role(db, auth, repository_id, min_role="viewer")
+        statement = statement.where(AuditEvent.repository_id == repository_id)
+    else:
+        filters = [AuditEvent.actor_id == auth.user.issuer_subject]
+        if visible_ids:
+            filters.append(AuditEvent.repository_id.in_(visible_ids))
+        if org_ids:
+            filters.append(AuditEvent.organization_id.in_(org_ids))
+        statement = statement.where(or_(*filters))
+    return list(db.scalars(statement))
+
+
 @app.post("/api/v1/repositories/{repository_id}/reindex", tags=["retrieval"])
-def reindex_repository(repository_id: str, db: Session = Depends(get_db)):
+def reindex_repository(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
     """Idempotently backfill configured derived indexes for successful commits."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
     ingestions = list(
         db.scalars(
             select(Ingestion)
@@ -166,9 +556,20 @@ def reindex_repository(repository_id: str, db: Session = Depends(get_db)):
             {
                 "commit_hash": item.commit_hash,
                 "cross_file_resolved": resolved,
-                **index_ingestion(db, item),
+                **process_ingestion_outbox(db, item),
             }
         )
+    record_audit_event(
+        db,
+        action="repository.reindex",
+        resource_type="repository",
+        resource_id=repository_id,
+        auth=auth,
+        organization_id=repo.organization_id,
+        repository_id=repository_id,
+        metadata={"indexed_commits": len(ingestions)},
+    )
+    db.commit()
     return {"indexed_commits": len(ingestions), "results": results}
 
 
@@ -199,9 +600,12 @@ def _resolve_successful_ingestion(
     response_model=list[IngestionRead],
     tags=["ingestions"],
 )
-def list_repository_ingestions(repository_id: str, db: Session = Depends(get_db)):
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+def list_repository_ingestions(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     return list(
         db.scalars(
             select(Ingestion)
@@ -216,11 +620,11 @@ def get_commit_diff(
     repository_id: str,
     base: str | None = Query(default=None, min_length=7, max_length=64),
     target: str | None = Query(default=None, min_length=7, max_length=64),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Compare symbols, caller counts, and call edges between two indexed commits."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     if base and target:
         base_ing = _resolve_successful_ingestion(db, repository_id, base)
         target_ing = _resolve_successful_ingestion(db, repository_id, target)
@@ -238,8 +642,14 @@ def get_commit_diff(
             )
         )
         if not succeeded:
-            raise HTTPException(status_code=409, detail="Repository has no successful indexed commit")
-        target_ing = _resolve_successful_ingestion(db, repository_id, target) if target else succeeded[0]
+            raise HTTPException(
+                status_code=409, detail="Repository has no successful indexed commit"
+            )
+        target_ing = (
+            _resolve_successful_ingestion(db, repository_id, target)
+            if target
+            else succeeded[0]
+        )
         if base:
             base_ing = _resolve_successful_ingestion(db, repository_id, base)
         elif len(succeeded) < 2:
@@ -255,11 +665,11 @@ def get_commit_diff(
 def get_codebase_xray(
     repository_id: str,
     commit: str | None = Query(default=None, min_length=7, max_length=64),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Return language DNA, fan-in/fan-out hotspots, orphan radar, and unresolved density."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     ingestion = _resolve_successful_ingestion(db, repository_id, commit)
     return {"repository_id": repository_id, **analyze_codebase_xray(db, ingestion)}
 
@@ -268,11 +678,11 @@ def get_codebase_xray(
 def get_route_traces(
     repository_id: str,
     commit: str | None = Query(default=None, min_length=7, max_length=64),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Return Route -> Handler -> Callees -> Tests traces for an indexed commit."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     ingestion = _resolve_successful_ingestion(db, repository_id, commit)
     traces = extract_route_traces(db, ingestion)
     return {
@@ -293,10 +703,10 @@ def search_symbols(
     kind: str | None = Query(default=None, max_length=32),
     commit: str | None = Query(default=None, min_length=7, max_length=64),
     limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     statement = (
         select(Symbol, SourceFile, Ingestion)
         .join(SourceFile, Symbol.file_id == SourceFile.id)
@@ -333,11 +743,22 @@ def search_code(
     q: str = Query(min_length=2, max_length=512),
     commit: str | None = Query(default=None, min_length=7, max_length=64),
     limit: int = Query(default=20, ge=1, le=100),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Search indexed source and symbols, returning commit-pinned source evidence."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    return _search_code_internal(repository_id, q=q, commit=commit, limit=limit, db=db)
+
+
+def _search_code_internal(
+    repository_id: str,
+    *,
+    q: str,
+    commit: str | None,
+    limit: int,
+    db: Session,
+) -> dict:
 
     if commit:
         revisions = list(
@@ -400,7 +821,8 @@ def search_code(
             if matching:
                 start = max(0, matching[0] - 2)
                 end = min(len(lines), matching[0] + 4)
-                lexical.append((score, source_file, ingestion, start + 1, end, "\n".join(lines[start:end])))
+                excerpt = "\n".join(lines[start:end])
+                lexical.append((score, source_file, ingestion, start + 1, end, excerpt))
     lexical.sort(key=lambda item: (-item[0], item[1].path))
 
     symbol_statement = (
@@ -417,7 +839,9 @@ def search_code(
     symbols = []
     for symbol, source_file, ingestion in symbol_rows:
         name = f"{symbol.name} {symbol.qualified_name}".lower()
-        score = sum(3 * name.count(term) + symbol.source.lower().count(term) for term in query_terms)
+        score = sum(
+            3 * name.count(term) + symbol.source.lower().count(term) for term in query_terms
+        )
         if score:
             symbols.append((score, symbol, source_file, ingestion))
     symbols.sort(key=lambda item: (-item[0], item[2].path, item[1].start_line))
@@ -520,12 +944,11 @@ def search_code(
 def investigate_repository(
     repository_id: str,
     body: InvestigationCreate,
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Run a bounded, commit-pinned evidence investigation without model-generated claims."""
-    repository = db.get(Repository, repository_id)
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repository = require_repository_role(db, auth, repository_id, min_role="viewer")
 
     ingestion_statement = select(Ingestion).where(
         Ingestion.repository_id == repository_id,
@@ -533,7 +956,9 @@ def investigate_repository(
         Ingestion.commit_hash.is_not(None),
     )
     if body.commit:
-        ingestion_statement = ingestion_statement.where(Ingestion.commit_hash.startswith(body.commit))
+        ingestion_statement = ingestion_statement.where(
+            Ingestion.commit_hash.startswith(body.commit)
+        )
     else:
         ingestion_statement = ingestion_statement.order_by(
             Ingestion.completed_at.desc(), Ingestion.created_at.desc()
@@ -545,7 +970,7 @@ def investigate_repository(
         raise HTTPException(status_code=422, detail="Commit prefix is ambiguous")
 
     ingestion = ingestions[0]
-    hits = search_code(
+    hits = _search_code_internal(
         repository_id,
         q=body.question,
         commit=ingestion.commit_hash,
@@ -554,11 +979,18 @@ def investigate_repository(
     )["results"]
     question_lower = body.question.lower()
     if body.intent == "auto":
-        if any(word in question_lower for word in ("caller", "calls", "calling", "used by", "who uses")):
+        caller_terms = ("caller", "calls", "calling", "used by", "who uses")
+        if any(word in question_lower for word in caller_terms):
             intent = "callers"
-        elif any(word in question_lower for word in ("impact", "change", "modify", "break", "affect")):
+        elif any(
+            word in question_lower
+            for word in ("impact", "change", "modify", "break", "affect")
+        ):
             intent = "impact"
-        elif any(word in question_lower for word in ("define", "definition", "where is", "what is")):
+        elif any(
+            word in question_lower
+            for word in ("define", "definition", "where is", "what is")
+        ):
             intent = "definition"
         else:
             intent = "search"
@@ -568,7 +1000,8 @@ def investigate_repository(
     citations = []
     limitations = [
         "This deterministic investigation does not generate or paraphrase a model answer.",
-        "Relationship coverage is limited to the indexed parser and resolver evidence for this commit.",
+        "Relationship coverage is limited to the indexed parser and resolver evidence "
+        "for this commit.",
     ]
     query_terms = [token.lower() for token in _TOKEN_RE.findall(body.question)]
     symbol_hits = [hit for hit in hits if hit.get("symbol_id")]
@@ -624,7 +1057,7 @@ def investigate_repository(
     if target and not any(hit.get("symbol_id") == target["symbol_id"] for hit in hits):
         hits.insert(0, target)
     if intent in {"callers", "impact"} and target:
-        caller_rows = get_callers(repository_id, target["symbol_id"], limit=100, db=db)
+        caller_rows = _get_callers_internal(repository_id, target["symbol_id"], limit=100, db=db)
         for caller in caller_rows[: body.max_evidence]:
             if caller.commit_hash != ingestion.commit_hash:
                 continue
@@ -654,7 +1087,8 @@ def investigate_repository(
             )
     elif intent in {"callers", "impact"}:
         limitations.append(
-            "No target symbol could be resolved from the question; returned ranked source evidence instead."
+            "No target symbol could be resolved from the question; returned ranked "
+            "source evidence instead."
         )
         for hit in hits:
             if not hit.get("path") or hit.get("commit_hash") != ingestion.commit_hash:
@@ -708,6 +1142,18 @@ def investigate_repository(
                 f"{ingestion.commit_hash[:12]}. Review the cited source spans below."
             )
 
+    record_audit_event(
+        db,
+        action="investigation.run",
+        resource_type="investigation",
+        resource_id=ingestion.id,
+        auth=auth,
+        organization_id=repository.organization_id,
+        repository_id=repository_id,
+        commit_hash=ingestion.commit_hash,
+        metadata={"intent": intent, "findings_count": len(citations)},
+    )
+    db.commit()
     return {
         "repository_id": repository_id,
         "question": body.question,
@@ -720,7 +1166,13 @@ def investigate_repository(
 
 
 @app.get("/api/v1/repositories/{repository_id}/symbols/{symbol_id}", tags=["symbols"])
-def get_symbol(repository_id: str, symbol_id: str, db: Session = Depends(get_db)):
+def get_symbol(
+    repository_id: str,
+    symbol_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     row = db.execute(
         select(Symbol, SourceFile, Ingestion)
         .join(SourceFile, Symbol.file_id == SourceFile.id)
@@ -761,9 +1213,11 @@ def get_symbol_graph(
     symbol_id: str,
     depth: int = Query(default=2, ge=1, le=3),
     max_nodes: int = Query(default=40, ge=2, le=100),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Traverse indexed relationships around a symbol within its exact commit snapshot."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     root = db.execute(
         select(Symbol, SourceFile, Ingestion)
         .join(SourceFile, Symbol.file_id == SourceFile.id)
@@ -983,8 +1437,20 @@ def get_callers(
     repository_id: str,
     symbol_id: str,
     limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    return _get_callers_internal(repository_id, symbol_id, limit=limit, db=db)
+
+
+def _get_callers_internal(
+    repository_id: str,
+    symbol_id: str,
+    *,
+    limit: int,
+    db: Session,
+) -> list[CallerRead]:
     target_exists = db.scalar(
         select(Symbol.id)
         .join(SourceFile, Symbol.file_id == SourceFile.id)
@@ -1037,11 +1503,11 @@ def get_file_by_path(
     repository_id: str,
     path: str = Query(min_length=1, max_length=1024),
     commit: str | None = Query(default=None, min_length=7, max_length=64),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
     """Fetch full indexed file contents by path and optional commit prefix."""
-    if db.get(Repository, repository_id) is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     ingestion = _resolve_successful_ingestion(db, repository_id, commit)
     source_file = db.scalar(
         select(SourceFile).where(
@@ -1062,7 +1528,13 @@ def get_file_by_path(
 
 
 @app.get("/api/v1/repositories/{repository_id}/files/{file_id}", tags=["files"])
-def get_file(repository_id: str, file_id: str, db: Session = Depends(get_db)):
+def get_file(
+    repository_id: str,
+    file_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    require_repository_role(db, auth, repository_id, min_role="viewer")
     row = db.execute(
         select(SourceFile, Ingestion)
         .join(Ingestion, SourceFile.ingestion_id == Ingestion.id)
@@ -1078,3 +1550,1132 @@ def get_file(repository_id: str, file_id: str, db: Session = Depends(get_db)):
         "blob_hash": source_file.blob_hash,
         "content": source_file.content,
     }
+
+
+def _run_webhook_job_inline(job_id: str) -> None:
+    completed = process_job_by_id(job_id)
+    if completed and completed.result_json:
+        try:
+            res = json.loads(completed.result_json)
+            child_job_id = res.get("triggered_ingestion_job_id")
+            if child_job_id:
+                process_job_by_id(child_job_id)
+        except Exception:
+            pass
+
+
+@app.post(
+    "/api/v1/github/installations",
+    response_model=GitHubInstallationRead,
+    status_code=201,
+    tags=["github"],
+)
+def register_github_installation(
+    body: GitHubInstallationCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Register or update a GitHub App installation for an organization."""
+    org_id = body.organization_id or next(iter(auth.org_roles.keys()), None)
+    if org_id:
+        require_org_role(db, auth, org_id, min_role="admin")
+
+    existing = db.scalar(
+        select(GitHubInstallation).where(
+            GitHubInstallation.installation_id == body.installation_id
+        )
+    )
+    if existing is not None:
+        existing.organization_id = org_id or existing.organization_id
+        existing.account_login = body.account_login
+        existing.account_type = body.account_type
+        existing.target_type = body.account_type
+        existing.repository_selection = body.repository_selection
+        if body.permissions:
+            existing.permissions_json = json.dumps(body.permissions)
+        existing.status = "active"
+        db.flush()
+        record_audit_event(
+            db,
+            auth=auth,
+            action="github.installation.update",
+            resource_type="github_installation",
+            resource_id=existing.id,
+            organization_id=existing.organization_id,
+            metadata={"installation_id": existing.installation_id},
+        )
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    inst = GitHubInstallation(
+        organization_id=org_id,
+        installation_id=body.installation_id,
+        account_login=body.account_login,
+        account_type=body.account_type,
+        target_type=body.account_type,
+        repository_selection=body.repository_selection,
+        permissions_json=json.dumps(body.permissions),
+        status="active",
+    )
+    db.add(inst)
+    db.flush()
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.installation.register",
+        resource_type="github_installation",
+        resource_id=inst.id,
+        organization_id=org_id,
+        metadata={"installation_id": inst.installation_id, "account": inst.account_login},
+    )
+    db.commit()
+    db.refresh(inst)
+    return inst
+
+
+@app.get(
+    "/api/v1/github/installations",
+    response_model=list[GitHubInstallationRead],
+    tags=["github"],
+)
+def list_github_installations(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List registered GitHub App installations."""
+    statement = select(GitHubInstallation).order_by(GitHubInstallation.created_at.desc())
+    if not auth.is_dev_bypass:
+        allowed_orgs = list(auth.org_roles.keys())
+        statement = statement.where(
+            or_(
+                GitHubInstallation.organization_id.in_(allowed_orgs),
+                GitHubInstallation.organization_id.is_(None),
+            )
+        )
+    return list(db.scalars(statement))
+
+
+@app.post(
+    "/api/v1/github/installations/{installation_row_id}/sync",
+    response_model=BackgroundJobRead,
+    status_code=202,
+    tags=["github"],
+)
+def sync_github_installation(
+    installation_row_id: str,
+    background_tasks: BackgroundTasks,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Enqueue a repository discovery sync for a GitHub App installation."""
+    inst = db.get(GitHubInstallation, installation_row_id)
+    if inst is None:
+        raise HTTPException(status_code=404, detail="GitHub installation not found")
+    if inst.organization_id:
+        require_org_role(db, auth, inst.organization_id, min_role="admin")
+
+    job = enqueue_job(
+        db,
+        job_type="github_sync_installation",
+        payload={"installation_row_id": inst.id, "installation_id": inst.installation_id},
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.installation.sync",
+        resource_type="github_installation",
+        resource_id=inst.id,
+        organization_id=inst.organization_id,
+        metadata={"job_id": job.id},
+    )
+    db.commit()
+    if get_settings().worker_inline_fallback:
+        background_tasks.add_task(process_job_by_id, job.id)
+    return job
+
+
+@app.post("/api/v1/github/webhooks", status_code=202, tags=["github"])
+async def receive_github_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_github_event: str = Header(default="", alias="X-GitHub-Event"),
+    x_github_delivery: str = Header(default="", alias="X-GitHub-Delivery"),
+    x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
+    db: Session = Depends(get_db),
+):
+    """Verify HMAC-SHA256 signature, enforce replay protection, and queue GitHub webhooks."""
+    raw_body = await request.body()
+    try:
+        delivery, duplicate = ingest_webhook_event(
+            db,
+            event_name=x_github_event,
+            delivery_id=x_github_delivery,
+            raw_body=raw_body,
+            signature_header=x_hub_signature_256,
+            simulated=False,
+        )
+    except WebhookVerificationError as exc:
+        detail = exc.message if hasattr(exc, "message") else str(exc)
+        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
+
+    if not duplicate and delivery.job_id and get_settings().worker_inline_fallback:
+        background_tasks.add_task(_run_webhook_job_inline, delivery.job_id)
+
+    return {
+        "delivery_id": delivery.delivery_id,
+        "event_name": delivery.event_name,
+        "duplicate": duplicate,
+        "status": delivery.status,
+        "job_id": delivery.job_id,
+    }
+
+
+@app.post("/api/v1/github/simulator/webhook", status_code=202, tags=["github"])
+def simulate_github_webhook(
+    body: WebhookSimulatorRequest,
+    background_tasks: BackgroundTasks,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Simulate a signed GitHub webhook event through the canonical delivery & sync pipeline."""
+    settings = get_settings()
+    if not settings.github_allow_simulator:
+        raise HTTPException(status_code=403, detail="GitHub webhook simulator is disabled")
+
+    payload = dict(body.payload)
+    if body.action and "action" not in payload:
+        payload["action"] = body.action
+
+    repo = None
+    if body.repository_id:
+        repo = require_repository_role(db, auth, body.repository_id, min_role="contributor")
+        full_name = extract_github_full_name(repo) or f"local/{repo.name}"
+        payload.setdefault(
+            "repository",
+            {
+                "id": repo.github_repo_id,
+                "name": repo.name,
+                "full_name": full_name,
+                "default_branch": repo.default_branch or "main",
+            },
+        )
+    else:
+        default_org_id = next(iter(auth.org_roles.keys()), None)
+        if default_org_id:
+            require_org_role(db, auth, default_org_id, min_role="contributor")
+
+    raw_body = json.dumps(payload).encode("utf-8")
+    delivery_id = body.delivery_id or f"sim-{uuid4()}"
+    signature = (
+        compute_webhook_signature(settings.github_webhook_secret, raw_body)
+        if settings.github_webhook_secret.strip()
+        else None
+    )
+
+    try:
+        delivery, duplicate = ingest_webhook_event(
+            db,
+            event_name=body.event_name,
+            delivery_id=delivery_id,
+            raw_body=raw_body,
+            signature_header=signature,
+            simulated=True,
+        )
+    except WebhookVerificationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.webhook.simulate",
+        resource_type="webhook_delivery",
+        resource_id=delivery.id,
+        repository_id=repo.id if repo else None,
+        metadata={"event_name": body.event_name, "delivery_id": delivery_id},
+    )
+    db.commit()
+
+    if not duplicate and delivery.job_id and settings.worker_inline_fallback:
+        background_tasks.add_task(_run_webhook_job_inline, delivery.job_id)
+
+    return {
+        "delivery_id": delivery.delivery_id,
+        "event_name": delivery.event_name,
+        "duplicate": duplicate,
+        "status": delivery.status,
+        "job_id": delivery.job_id,
+    }
+
+
+@app.get(
+    "/api/v1/github/webhooks",
+    response_model=list[WebhookDeliveryRead],
+    tags=["github"],
+)
+def list_webhook_deliveries(
+    limit: int = Query(default=30, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List recent GitHub webhook deliveries for operational inspection."""
+    _ = auth
+    return list(
+        db.scalars(
+            select(WebhookDelivery)
+            .order_by(WebhookDelivery.received_at.desc())
+            .limit(limit)
+        )
+    )
+
+
+@app.post("/api/v1/repositories/{repository_id}/github/sync", tags=["github"])
+def sync_repository_github_state(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Sync branches, commits, PRs, issues, and releases for a repository."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    try:
+        summary = sync_repository_metadata(db, repo)
+    except Exception as exc:
+        record_audit_event(
+            db,
+            auth=auth,
+            action="github.repository.sync",
+            resource_type="repository",
+            resource_id=repo.id,
+            repository_id=repo.id,
+            outcome="failed",
+            metadata={"error": str(exc)[:300]},
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail=f"GitHub sync failed: {exc}") from exc
+
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.repository.sync",
+        resource_type="repository",
+        resource_id=repo.id,
+        repository_id=repo.id,
+        metadata=summary,
+    )
+    db.commit()
+    return summary
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/github/overview",
+    response_model=GitHubOverviewRead,
+    tags=["github"],
+)
+def get_repository_github_overview(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Return synced branches, commits, pull requests, issues, and releases."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    branches = list(
+        db.scalars(
+            select(GitHubBranch)
+            .where(GitHubBranch.repository_id == repository_id)
+            .order_by(GitHubBranch.is_default.desc(), GitHubBranch.name.asc())
+        )
+    )
+    commits = list(
+        db.scalars(
+            select(GitHubCommit)
+            .where(GitHubCommit.repository_id == repository_id)
+            .order_by(GitHubCommit.committed_at.desc(), GitHubCommit.synced_at.desc())
+            .limit(25)
+        )
+    )
+    prs = list(
+        db.scalars(
+            select(GitHubPullRequest)
+            .where(GitHubPullRequest.repository_id == repository_id)
+            .order_by(GitHubPullRequest.updated_at.desc(), GitHubPullRequest.number.desc())
+        )
+    )
+    issues = list(
+        db.scalars(
+            select(GitHubIssue)
+            .where(GitHubIssue.repository_id == repository_id)
+            .order_by(GitHubIssue.updated_at.desc(), GitHubIssue.number.desc())
+        )
+    )
+    releases = list(
+        db.scalars(
+            select(GitHubRelease)
+            .where(GitHubRelease.repository_id == repository_id)
+            .order_by(GitHubRelease.published_at.desc(), GitHubRelease.synced_at.desc())
+        )
+    )
+    return GitHubOverviewRead(
+        repository_id=repo.id,
+        github_full_name=extract_github_full_name(repo),
+        github_installation_id=repo.github_installation_id,
+        default_branch=repo.default_branch,
+        branches=[GitHubBranchRead.model_validate(item) for item in branches],
+        commits=[GitHubCommitRead.model_validate(item) for item in commits],
+        pull_requests=[GitHubPullRequestRead.model_validate(item) for item in prs],
+        issues=[GitHubIssueRead.model_validate(item) for item in issues],
+        releases=[GitHubReleaseRead.model_validate(item) for item in releases],
+    )
+
+
+def _serialize_pr_analysis(row: PRAnalysis) -> PRAnalysisRead:
+    return PRAnalysisRead(
+        id=row.id,
+        repository_id=row.repository_id,
+        pull_request_id=row.pull_request_id,
+        pr_number=row.pr_number,
+        base_commit=row.base_commit,
+        head_commit=row.head_commit,
+        base_ingestion_id=row.base_ingestion_id,
+        head_ingestion_id=row.head_ingestion_id,
+        risk_score=row.risk_score,
+        risk_level=row.risk_level,
+        risk_breakdown=json.loads(row.risk_breakdown_json or "[]"),
+        modified_files=json.loads(row.modified_files_json or "[]"),
+        impacted_symbols=json.loads(row.impacted_symbols_json or "[]"),
+        impacted_routes=json.loads(row.impacted_routes_json or "[]"),
+        recommended_tests=json.loads(row.recommended_tests_json or "[]"),
+        coverage_gaps=json.loads(row.coverage_gaps_json or "[]"),
+        architecture_violations=json.loads(row.architecture_violations_json or "[]"),
+        summary_markdown=row.summary_markdown,
+        created_at=row.created_at,
+    )
+
+
+def _serialize_check_run(row: GitHubCheckRun) -> GitHubCheckRunRead:
+    return GitHubCheckRunRead(
+        id=row.id,
+        repository_id=row.repository_id,
+        pr_analysis_id=row.pr_analysis_id,
+        github_check_run_id=row.github_check_run_id,
+        name=row.name,
+        head_sha=row.head_sha,
+        status=row.status,
+        conclusion=row.conclusion,
+        title=row.title,
+        summary=row.summary,
+        annotations=json.loads(row.annotations_json or "[]"),
+        details_url=row.details_url,
+        published_to_github=row.published_to_github,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+    )
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/architecture-rules",
+    response_model=ArchitectureRuleRead,
+    status_code=201,
+    tags=["pr-intel"],
+)
+def create_architecture_rule(
+    repository_id: str,
+    body: ArchitectureRuleCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Define a repository-scoped architecture boundary rule for PR evaluation."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    rule = ArchitectureRule(
+        repository_id=repo.id,
+        name=body.name.strip(),
+        source_pattern=body.source_pattern.strip(),
+        forbidden_target_pattern=body.forbidden_target_pattern.strip(),
+        severity=body.severity,
+        description=body.description.strip(),
+    )
+    db.add(rule)
+    db.flush()
+    record_audit_event(
+        db,
+        auth=auth,
+        action="architecture_rule.create",
+        resource_type="architecture_rule",
+        resource_id=rule.id,
+        repository_id=repo.id,
+        metadata={"name": rule.name, "severity": rule.severity},
+    )
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/architecture-rules",
+    response_model=list[ArchitectureRuleRead],
+    tags=["pr-intel"],
+)
+def list_architecture_rules(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List architecture boundary rules configured for a repository."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    return list(
+        db.scalars(
+            select(ArchitectureRule)
+            .where(ArchitectureRule.repository_id == repository_id)
+            .order_by(ArchitectureRule.created_at.desc())
+        )
+    )
+
+
+@app.delete(
+    "/api/v1/repositories/{repository_id}/architecture-rules/{rule_id}",
+    status_code=204,
+    tags=["pr-intel"],
+)
+def delete_architecture_rule(
+    repository_id: str,
+    rule_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Delete an architecture rule (contributor/admin)."""
+    require_repository_role(db, auth, repository_id, min_role="contributor")
+    rule = db.get(ArchitectureRule, rule_id)
+    if rule is None or rule.repository_id != repository_id:
+        raise HTTPException(status_code=404, detail="Architecture rule not found")
+    db.delete(rule)
+    record_audit_event(
+        db,
+        auth=auth,
+        action="architecture_rule.delete",
+        resource_type="architecture_rule",
+        resource_id=rule_id,
+        repository_id=repository_id,
+    )
+    db.commit()
+    return None
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/pr-analyses",
+    response_model=PRAnalysisRead,
+    status_code=201,
+    tags=["pr-intel"],
+)
+def run_pr_intelligence_analysis(
+    repository_id: str,
+    body: PRAnalysisCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Run commit-pinned PR diff-to-symbol impact, risk scoring, and optional check run."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    try:
+        analysis = analyze_pull_request_impact(
+            db,
+            repo,
+            pr_number=body.pr_number,
+            base_commit=body.base_commit,
+            head_commit=body.head_commit,
+            patch_files=body.patch_files,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if body.publish_check:
+        publish_pr_check_run(db, repo, analysis)
+
+    record_audit_event(
+        db,
+        auth=auth,
+        action="pr_analysis.run",
+        resource_type="pr_analysis",
+        resource_id=analysis.id,
+        repository_id=repo.id,
+        commit_hash=analysis.head_commit,
+        metadata={"pr_number": analysis.pr_number, "risk_score": analysis.risk_score},
+    )
+    db.commit()
+    return _serialize_pr_analysis(analysis)
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/pr-analyses",
+    response_model=list[PRAnalysisRead],
+    tags=["pr-intel"],
+)
+def list_pr_analyses(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List commit-pinned PR impact analyses for a repository."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    rows = list(
+        db.scalars(
+            select(PRAnalysis)
+            .where(PRAnalysis.repository_id == repository_id)
+            .order_by(PRAnalysis.created_at.desc())
+            .limit(30)
+        )
+    )
+    return [_serialize_pr_analysis(item) for item in rows]
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/pr-analyses/{analysis_id}",
+    response_model=PRAnalysisRead,
+    tags=["pr-intel"],
+)
+def get_pr_analysis(
+    repository_id: str,
+    analysis_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Fetch full evidence-backed PR analysis by ID."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    row = db.get(PRAnalysis, analysis_id)
+    if row is None or row.repository_id != repository_id:
+        raise HTTPException(status_code=404, detail="PR analysis not found")
+    return _serialize_pr_analysis(row)
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/pr-analyses/{analysis_id}/publish-check",
+    response_model=GitHubCheckRunRead,
+    status_code=201,
+    tags=["pr-intel"],
+)
+def publish_analysis_check_run(
+    repository_id: str,
+    analysis_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Publish or republish a GitHub Check Run with inline annotations for an analysis."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    analysis = db.get(PRAnalysis, analysis_id)
+    if analysis is None or analysis.repository_id != repository_id:
+        raise HTTPException(status_code=404, detail="PR analysis not found")
+    check_run = publish_pr_check_run(db, repo, analysis)
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.check_run.publish",
+        resource_type="github_check_run",
+        resource_id=check_run.id,
+        repository_id=repo.id,
+        commit_hash=check_run.head_sha,
+        metadata={
+            "conclusion": check_run.conclusion,
+            "published_to_github": check_run.published_to_github,
+        },
+    )
+    db.commit()
+    return _serialize_check_run(check_run)
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/check-runs",
+    response_model=list[GitHubCheckRunRead],
+    tags=["pr-intel"],
+)
+def list_repository_check_runs(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List PR Check Runs and inline annotations for a repository."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    rows = list(
+        db.scalars(
+            select(GitHubCheckRun)
+            .where(GitHubCheckRun.repository_id == repository_id)
+            .order_by(GitHubCheckRun.created_at.desc())
+            .limit(30)
+        )
+    )
+    return [_serialize_check_run(item) for item in rows]
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/check-runs/{check_run_id}/rerun",
+    response_model=GitHubCheckRunRead,
+    status_code=201,
+    tags=["pr-intel"],
+)
+def rerun_repository_check_run(
+    repository_id: str,
+    check_run_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Re-run PR analysis and emit a fresh Check Run from an existing check run."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    prior = db.get(GitHubCheckRun, check_run_id)
+    if prior is None or prior.repository_id != repository_id:
+        raise HTTPException(status_code=404, detail="Check run not found")
+    prior_analysis = db.get(PRAnalysis, prior.pr_analysis_id) if prior.pr_analysis_id else None
+    try:
+        analysis = analyze_pull_request_impact(
+            db,
+            repo,
+            pr_number=prior_analysis.pr_number if prior_analysis else None,
+            base_commit=prior_analysis.base_commit if prior_analysis else None,
+            head_commit=prior.head_sha,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    new_check = publish_pr_check_run(db, repo, analysis)
+    record_audit_event(
+        db,
+        auth=auth,
+        action="github.check_run.rerun",
+        resource_type="github_check_run",
+        resource_id=new_check.id,
+        repository_id=repo.id,
+        commit_hash=new_check.head_sha,
+        metadata={"previous_check_id": check_run_id, "conclusion": new_check.conclusion},
+    )
+    db.commit()
+    return _serialize_check_run(new_check)
+
+
+def _serialize_ai_investigation(inv: Investigation) -> AIInvestigationRead:
+    return AIInvestigationRead(
+        id=inv.id,
+        repository_id=inv.repository_id,
+        ingestion_id=inv.ingestion_id,
+        commit_hash=inv.commit_hash,
+        question=inv.question,
+        mode=inv.mode,
+        provider_used=inv.provider_used,
+        model_name=inv.model_name,
+        status=inv.status,
+        summary=inv.summary,
+        steps=json.loads(inv.steps_json or "[]"),
+        verified_facts=json.loads(inv.verified_facts_json or "[]"),
+        inferences=json.loads(inv.inferences_json or "[]"),
+        hypotheses=json.loads(inv.hypotheses_json or "[]"),
+        recommended_tests=json.loads(inv.recommended_tests_json or "[]"),
+        limitations=json.loads(inv.limitations_json or "[]"),
+        citations=[InvestigationCitationRead.model_validate(c) for c in inv.citations],
+        created_at=inv.created_at,
+    )
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/ai-investigations",
+    response_model=AIInvestigationRead,
+    status_code=201,
+    tags=["investigations"],
+)
+def run_ai_investigation(
+    repository_id: str,
+    body: AIInvestigationCreate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Run bounded multi-step evidence investigation with citation validation."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    ingestion = _resolve_successful_ingestion(db, repository_id, body.commit)
+    inv = run_investigation_agent(
+        db,
+        repo,
+        ingestion,
+        question=body.question,
+        mode=body.mode,
+        max_evidence=body.max_evidence,
+        provider_preference=body.provider,
+        model=body.model,
+        user_id=auth.user.id,
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="ai_investigation.run",
+        resource_type="investigation",
+        resource_id=inv.id,
+        repository_id=repo.id,
+        commit_hash=inv.commit_hash,
+        metadata={"mode": inv.mode, "provider_used": inv.provider_used, "status": inv.status},
+    )
+    db.commit()
+    return _serialize_ai_investigation(inv)
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/ai-investigations",
+    response_model=list[AIInvestigationRead],
+    tags=["investigations"],
+)
+def list_ai_investigations(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List persisted commit-pinned AI investigations for a repository."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    rows = list(
+        db.scalars(
+            select(Investigation)
+            .where(Investigation.repository_id == repository_id)
+            .order_by(Investigation.created_at.desc())
+            .limit(20)
+        )
+    )
+    return [_serialize_ai_investigation(item) for item in rows]
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/ai-investigations/{investigation_id}",
+    response_model=AIInvestigationRead,
+    tags=["investigations"],
+)
+def get_ai_investigation(
+    repository_id: str,
+    investigation_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Fetch full persisted investigation, reasoning trace, and verified citations."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    inv = db.get(Investigation, investigation_id)
+    if inv is None or inv.repository_id != repository_id:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    return _serialize_ai_investigation(inv)
+
+
+def _serialize_engineering_snapshot(row: EngineeringSnapshot) -> EngineeringSnapshotRead:
+    return EngineeringSnapshotRead(
+        id=row.id,
+        repository_id=row.repository_id,
+        ingestion_id=row.ingestion_id,
+        commit_hash=row.commit_hash,
+        hotspots=json.loads(row.hotspots_json or "[]"),
+        tech_debt=json.loads(row.tech_debt_json or "[]"),
+        ownership_gaps=json.loads(row.ownership_gaps_json or "[]"),
+        architecture_drift=json.loads(row.architecture_drift_json or "[]"),
+        contract_changes=json.loads(row.contract_changes_json or "[]"),
+        summary=json.loads(row.summary_json or "{}"),
+        created_at=row.created_at,
+    )
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/engineering/analyze",
+    response_model=EngineeringSnapshotRead,
+    status_code=201,
+    tags=["engineering"],
+)
+def run_engineering_analysis(
+    repository_id: str,
+    body: EngineeringAnalyzeRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Compute Git churn hotspots, bug history, CODEOWNERS gaps, tech debt, and contract diffs."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    target_ing = _resolve_successful_ingestion(db, repository_id, body.target_commit)
+    base_ing = (
+        _resolve_successful_ingestion(db, repository_id, body.base_commit)
+        if body.base_commit
+        else None
+    )
+    snap = analyze_engineering_intelligence(
+        db,
+        repo,
+        target_ing,
+        base_ingestion=base_ing,
+        max_commits=body.max_commits,
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="engineering.analyze",
+        resource_type="engineering_snapshot",
+        resource_id=snap.id,
+        repository_id=repo.id,
+        commit_hash=snap.commit_hash,
+    )
+    db.commit()
+    return _serialize_engineering_snapshot(snap)
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/engineering/latest",
+    response_model=EngineeringSnapshotRead,
+    tags=["engineering"],
+)
+def get_latest_engineering_snapshot(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Return latest engineering snapshot or compute one for the current commit."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    snap = db.scalar(
+        select(EngineeringSnapshot)
+        .where(EngineeringSnapshot.repository_id == repository_id)
+        .order_by(EngineeringSnapshot.created_at.desc())
+    )
+    if snap is None:
+        target_ing = _resolve_successful_ingestion(db, repository_id)
+        snap = analyze_engineering_intelligence(db, repo, target_ing)
+    return _serialize_engineering_snapshot(snap)
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/engineering/codeowners",
+    response_model=list[CodeOwnershipRuleRead],
+    tags=["engineering"],
+)
+def list_codeowners_rules(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """List parsed CODEOWNERS rules for a repository."""
+    require_repository_role(db, auth, repository_id, min_role="viewer")
+    rules = list(
+        db.scalars(
+            select(CodeOwnershipRule)
+            .where(CodeOwnershipRule.repository_id == repository_id)
+            .order_by(CodeOwnershipRule.line_number.asc())
+        )
+    )
+    return [
+        CodeOwnershipRuleRead(
+            id=r.id,
+            repository_id=r.repository_id,
+            pattern=r.pattern,
+            owners=json.loads(r.owners_json or "[]"),
+            source_path=r.source_path,
+            line_number=r.line_number,
+        )
+        for r in rules
+    ]
+
+
+def _build_security_overview(
+    repository_id: str,
+    commit_hash: str,
+    osv_status: str,
+    deps: list[DependencyManifestItem],
+    vulns: list[DependencyVulnerability],
+) -> SecurityOverviewRead:
+    vuln_reads = [
+        DependencyVulnerabilityRead(
+            id=v.id,
+            advisory_id=v.advisory_id,
+            ecosystem=v.ecosystem,
+            package_name=v.package_name,
+            installed_version=v.installed_version,
+            fixed_version=v.fixed_version,
+            severity=v.severity,
+            summary=v.summary,
+            is_imported=v.is_imported,
+            is_called=v.is_called,
+            reachability_status=v.reachability_status,
+            reachability_paths=json.loads(v.reachability_paths_json or "[]"),
+            created_at=v.created_at,
+        )
+        for v in vulns
+    ]
+    reachable_count = sum(
+        1 for v in vulns if v.reachability_status in {"reachable_route", "reachable_call"}
+    )
+    return SecurityOverviewRead(
+        repository_id=repository_id,
+        commit_hash=commit_hash,
+        osv_status=osv_status,
+        dependencies=[DependencyItemRead.model_validate(d) for d in deps],
+        vulnerabilities=vuln_reads,
+        summary={
+            "manifests": len({d.manifest_path for d in deps}),
+            "dependencies": len(deps),
+            "vulnerabilities": len(vulns),
+            "reachable_exposure": reachable_count,
+        },
+    )
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/security/scan",
+    response_model=SecurityOverviewRead,
+    status_code=201,
+    tags=["security"],
+)
+def scan_repository_dependencies(
+    repository_id: str,
+    body: SecurityScanRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Scan dependency manifests, check advisories, and trace graph reachability."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    ingestion = _resolve_successful_ingestion(db, repository_id, body.commit)
+    result = scan_repository_security(
+        db,
+        repo,
+        ingestion,
+        query_osv=body.query_osv,
+        explicit_manifests=body.explicit_manifests,
+        explicit_advisories=body.explicit_advisories,
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="security.dependencies.scan",
+        resource_type="ingestion",
+        resource_id=ingestion.id,
+        repository_id=repo.id,
+        commit_hash=ingestion.commit_hash,
+        metadata={
+            "dependencies": len(result["dependencies"]),
+            "vulnerabilities": len(result["vulnerabilities"]),
+            "osv_status": result["osv_status"],
+        },
+    )
+    db.commit()
+    return _build_security_overview(
+        repo.id,
+        ingestion.commit_hash or "",
+        result["osv_status"],
+        result["dependencies"],
+        result["vulnerabilities"],
+    )
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/security/overview",
+    response_model=SecurityOverviewRead,
+    tags=["security"],
+)
+def get_repository_security_overview(
+    repository_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Fetch dependency inventory and vulnerability reachability for latest indexed commit."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    ingestion = _resolve_successful_ingestion(db, repository_id)
+    deps = list(
+        db.scalars(
+            select(DependencyManifestItem).where(
+                DependencyManifestItem.repository_id == repository_id,
+                DependencyManifestItem.ingestion_id == ingestion.id,
+            )
+        )
+    )
+    vulns = list(
+        db.scalars(
+            select(DependencyVulnerability).where(
+                DependencyVulnerability.repository_id == repository_id,
+                DependencyVulnerability.ingestion_id == ingestion.id,
+            )
+        )
+    )
+    osv_status = "cached"
+    if not deps:
+        res = scan_repository_security(db, repo, ingestion, query_osv=False)
+        deps = res["dependencies"]
+        vulns = res["vulnerabilities"]
+        osv_status = res["osv_status"]
+    return _build_security_overview(
+        repository_id, ingestion.commit_hash or "", osv_status, deps, vulns
+    )
+
+
+@app.post("/api/v1/repositories/{repository_id}/cicd/sync", tags=["cicd"])
+def sync_repository_cicd_state(
+    repository_id: str,
+    body: CICDSyncRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Parse `.github/workflows/*.yml` and sync CI workflow runs and failures."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    ingestion = _resolve_successful_ingestion(db, repository_id, body.commit)
+    summary = sync_repository_cicd(
+        db,
+        repo,
+        ingestion,
+        explicit_workflows=body.explicit_workflows,
+        explicit_runs=body.explicit_runs,
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="cicd.sync",
+        resource_type="repository",
+        resource_id=repo.id,
+        repository_id=repo.id,
+        commit_hash=ingestion.commit_hash,
+        metadata=summary,
+    )
+    db.commit()
+    return summary
+
+
+@app.get(
+    "/api/v1/repositories/{repository_id}/cicd/intelligence",
+    response_model=CICDIntelligenceRead,
+    tags=["cicd"],
+)
+def get_repository_cicd_intelligence(
+    repository_id: str,
+    commit: str | None = Query(default=None, min_length=4, max_length=64),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Correlate workflow failures with commits, spot flaky tests, and recommend test runs."""
+    repo = require_repository_role(db, auth, repository_id, min_role="viewer")
+    ingestion = _resolve_successful_ingestion(db, repository_id, commit)
+    return analyze_cicd_intelligence(db, repo, ingestion)
+
+
+@app.post(
+    "/api/v1/repositories/{repository_id}/engineering/codeowners",
+    response_model=list[CodeOwnershipRuleRead],
+    tags=["engineering"],
+)
+def update_codeowners_rules(
+    repository_id: str,
+    body: CodeOwnersUpdate,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Sync CODEOWNERS from repository Git tree or apply explicit CODEOWNERS text."""
+    repo = require_repository_role(db, auth, repository_id, min_role="contributor")
+    rules = sync_codeowners(
+        db,
+        repo,
+        explicit_content=body.content,
+        source_path=body.source_path,
+    )
+    record_audit_event(
+        db,
+        auth=auth,
+        action="engineering.codeowners.sync",
+        resource_type="repository",
+        resource_id=repo.id,
+        repository_id=repo.id,
+        metadata={"rules": len(rules)},
+    )
+    db.commit()
+    return [
+        CodeOwnershipRuleRead(
+            id=r.id,
+            repository_id=r.repository_id,
+            pattern=r.pattern,
+            owners=json.loads(r.owners_json or "[]"),
+            source_path=r.source_path,
+            line_number=r.line_number,
+        )
+        for r in rules
+    ]

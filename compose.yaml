@@ -4,6 +4,10 @@ services:
     environment:
       CODEMIND_DATABASE_URL: postgresql+psycopg://codemind:${POSTGRES_PASSWORD:-codemind-dev-only}@postgres:5432/codemind
       CODEMIND_ALLOWED_LOCAL_ROOTS: '["/repositories"]'
+      CODEMIND_REDIS_URL: redis://redis:6379/0
+      CODEMIND_WORKER_INLINE_FALLBACK: "false"
+      CODEMIND_AUTH_MODE: ${CODEMIND_AUTH_MODE:-local_dev}
+      CODEMIND_JWT_HS256_SECRET: ${CODEMIND_JWT_HS256_SECRET:-}
       CODEMIND_OPENSEARCH_URL: http://opensearch:9200
       CODEMIND_QDRANT_URL: http://qdrant:6333
       CODEMIND_OLLAMA_URL: ${CODEMIND_OLLAMA_URL:-}
@@ -19,6 +23,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
       qdrant:
@@ -30,6 +36,39 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  worker:
+    build: .
+    command: ["python", "-m", "codemind.worker"]
+    environment:
+      CODEMIND_DATABASE_URL: postgresql+psycopg://codemind:${POSTGRES_PASSWORD:-codemind-dev-only}@postgres:5432/codemind
+      CODEMIND_ALLOWED_LOCAL_ROOTS: '["/repositories"]'
+      CODEMIND_REDIS_URL: redis://redis:6379/0
+      CODEMIND_OPENSEARCH_URL: http://opensearch:9200
+      CODEMIND_QDRANT_URL: http://qdrant:6333
+      CODEMIND_OLLAMA_URL: ${CODEMIND_OLLAMA_URL:-}
+      CODEMIND_EMBEDDING_MODEL: ${CODEMIND_EMBEDDING_MODEL:-embeddinggemma}
+      CODEMIND_NEO4J_URL: http://neo4j:7474
+      CODEMIND_NEO4J_DATABASE: neo4j
+      CODEMIND_NEO4J_USERNAME: neo4j
+      CODEMIND_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-codemind-dev-only}
+    volumes:
+      - ${CODEMIND_REPOSITORIES_DIR:-./repositories}:/repositories:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   postgres:
     image: postgres:17-alpine

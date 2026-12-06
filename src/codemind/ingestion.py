@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import os
 import re
@@ -189,6 +190,24 @@ def _reuse_file(db: Session, ingestion: Ingestion, previous: SourceFile) -> int:
     return len(previous_symbols)
 
 
+def _github_git_env(db: Session, repo: Repository) -> dict[str, str]:
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+    }
+    if repo.source_type == "github" and repo.github_installation_id:
+        from codemind.github.app_auth import get_installation_token_for_repository
+
+        token = get_installation_token_for_repository(db, repo)
+        if token:
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+            env["GIT_CONFIG_COUNT"] = "1"
+            env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {basic}"
+    return env
+
+
 def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
     repo = db.get(Repository, ingestion.repository_id)
     if repo is None:
@@ -220,17 +239,14 @@ def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
                 if not is_commit and requested_ref != "HEAD":
                     clone_args.extend(["--single-branch", "--branch", requested_ref])
                 clone_args.extend(["--", source, workspace])
+                git_env = _github_git_env(db, repo)
                 subprocess.run(
                     clone_args,
                     check=True,
                     capture_output=True,
                     text=True,
                     timeout=get_settings().github_timeout_seconds,
-                    env={
-                        **os.environ,
-                        "GIT_TERMINAL_PROMPT": "0",
-                        "GIT_LFS_SKIP_SMUDGE": "1",
-                    },
+                    env=git_env,
                 )
                 git_repo = Repo(workspace, search_parent_directories=False)
                 if is_commit:
@@ -249,11 +265,7 @@ def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
                         capture_output=True,
                         text=True,
                         timeout=get_settings().github_timeout_seconds,
-                        env={
-                            **os.environ,
-                            "GIT_TERMINAL_PROMPT": "0",
-                            "GIT_LFS_SKIP_SMUDGE": "1",
-                        },
+                        env=git_env,
                     )
             requested_ref = ingestion.requested_ref or "HEAD"
             if requested_ref != "HEAD" and not re.fullmatch(

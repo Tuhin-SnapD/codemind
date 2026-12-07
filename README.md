@@ -348,4 +348,4 @@ Proposed changes should preserve the project principles above: explicit provenan
 
 ## License
 
-No open-source license has been published. The package metadata currently marks the project as proprietary; do not assume the code is available for reuse.
+MIT, see LICENSE

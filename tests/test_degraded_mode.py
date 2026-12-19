@@ -84,12 +84,17 @@ def test_commit_evidence_without_projections(tmp_path, monkeypatch, api_client):
     request.assert_not_called()
     no_terms = api_client.get(f"{root}/search", params={"q": "!!", "commit": base}).json()
     assert no_terms["commit_hash"] == base and not no_terms["results"]
-    assert empty["channels"] == no_terms["channels"] == search["channels"] == {
-        "database_lexical": "available",
-        "symbol_name": "available",
-        "opensearch_bm25": "disabled",
-        "qdrant_dense": "disabled",
-    }
+    assert (
+        empty["channels"]
+        == no_terms["channels"]
+        == search["channels"]
+        == {
+            "database_lexical": "available",
+            "symbol_name": "available",
+            "opensearch_bm25": "disabled",
+            "qdrant_dense": "disabled",
+        }
+    )
     assert search["repository_id"] == symbol["repository_id"] == repo_id
 
     # A configured adapter with zero matches is distinct from a disabled adapter.

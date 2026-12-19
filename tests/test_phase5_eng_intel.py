@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from git import Repo
 
 from codemind.config import get_settings
+from codemind.eng_intel.analyzer import match_codeowners, parse_codeowners_text
 
 
 def test_engineering_intelligence_churn_codeowners_drift_and_contracts(
@@ -131,3 +133,32 @@ def test_engineering_intelligence_churn_codeowners_drift_and_contracts(
         assert up.json()[0]["owners"] == ["@platform-all"]
     finally:
         get_settings.cache_clear()
+
+
+def test_codeowners_section_headers_are_not_parsed_as_patterns() -> None:
+    content = "\n".join(
+        [
+            "* @org/core",
+            "[Docs]",
+            "docs/ @org/docs",
+            "^[Optional][2] @org/reviewers",
+            "/src/api/ @alice @bob",
+            "*.md",
+        ]
+    )
+
+    rules = parse_codeowners_text(content)
+
+    assert [rule["pattern"] for rule in rules] == ["*", "docs/", "/src/api/"]
+    assert all(rule["owners"] for rule in rules)
+    assert not any(rule["pattern"].startswith(("[", "^[")) for rule in rules)
+
+    rows = [
+        SimpleNamespace(pattern=rule["pattern"], owners_json=json.dumps(rule["owners"]))
+        for rule in rules
+    ]
+    assert match_codeowners("docs/guide.md", rows) == ["@org/docs"]
+    assert match_codeowners("src/api/routes.py", rows) == ["@alice", "@bob"]
+    # "[Docs]" used to be read as an fnmatch character class that matched "D".
+    assert match_codeowners("D", rows) == ["@org/core"]
+    assert match_codeowners("README.md", rows) == ["@org/core"]

@@ -29,6 +29,8 @@ _BUGFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _SIGNATURE_RE = re.compile(r"^\s*(?:async\s+)?(?:def|function)\s+[A-Za-z0-9_]+\s*\(([^)]*)\)")
+# GitLab-style CODEOWNERS section headers, e.g. "[Docs]", "^[Optional]" or "[Docs][2] @team".
+_CODEOWNERS_SECTION_RE = re.compile(r"^\^?\[[^\]]*\]")
 
 
 def parse_codeowners_text(
@@ -40,11 +42,17 @@ def parse_codeowners_text(
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
+        if _CODEOWNERS_SECTION_RE.match(line):
+            # Section headers group rules; they are not path patterns.
+            continue
         parts = line.split()
         if not parts:
             continue
         pattern = parts[0]
         owners = [tok for tok in parts[1:] if tok]
+        if not owners:
+            # A rule with no owners would clear ownership for every path it matches.
+            continue
         parsed.append(
             {
                 "pattern": pattern,

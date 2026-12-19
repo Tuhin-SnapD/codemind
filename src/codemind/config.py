@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,7 +9,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CODEMIND_", env_file=".env", extra="ignore")
 
     database_url: str = "sqlite:///./.codemind-data/codemind.db"
-    allowed_local_roots: list[str] = Field(default_factory=list)
+    # Older .env files used an empty string. Accept it here so settings sources
+    # can pass it to the validator instead of requiring JSON for every value.
+    allowed_local_roots: list[str] | Literal[""] = Field(default_factory=list)
     auth_mode: Literal["local_dev", "oidc"] = "local_dev"
     jwt_hs256_secret: str = ""
     jwt_issuer: str = ""
@@ -44,6 +46,11 @@ class Settings(BaseSettings):
     sandbox_token: str = ""
     sandbox_image: str = "codemind-sandbox:latest"
     sandbox_timeout_seconds: int = Field(default=120, ge=1, le=300)
+
+    @field_validator("allowed_local_roots")
+    @classmethod
+    def normalize_empty_roots(cls, value: list[str] | Literal[""]) -> list[str]:
+        return value or []
 
 
 @lru_cache

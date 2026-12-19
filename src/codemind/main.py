@@ -728,6 +728,7 @@ def search_symbols(
     rows = db.execute(statement.order_by(SourceFile.path, Symbol.start_line).limit(limit)).all()
     return [
         SymbolRead(
+            repository_id=repository_id,
             id=symbol.id,
             name=symbol.name,
             qualified_name=symbol.qualified_name,
@@ -791,12 +792,16 @@ def _search_code_internal(
             .limit(1)
         )
         effective_commit = latest_revision.commit_hash if latest_revision else None
-    if not effective_commit:
-        return {"query": q, "commit_hash": None, "channels": {}, "results": []}
-
+    empty_result = {
+        "repository_id": repository_id,
+        "query": q,
+        "commit_hash": effective_commit,
+        "channels": {},
+        "results": [],
+    }
     query_terms = list(dict.fromkeys(token.lower() for token in _TOKEN_RE.findall(q)))
-    if not query_terms:
-        return {"query": q, "commit_hash": effective_commit, "channels": {}, "results": []}
+    if not effective_commit or not query_terms:
+        return empty_result
 
     base = (
         select(SourceFile, Ingestion)
@@ -809,7 +814,7 @@ def _search_code_internal(
     )
     file_rows = db.execute(base).all()
     if not file_rows:
-        return {"query": q, "results": []}
+        return empty_result
 
     # Build separate lexical-file and symbol-name rankings, then fuse their ranks.
     # This keeps search useful on SQLite and Postgres without external services.
@@ -917,15 +922,16 @@ def _search_code_internal(
             if channel not in result["channels"]:
                 result["channels"].append(channel)
 
-    try:
-        open_hits = search_opensearch(repository_id, effective_commit, q, limit)
-        channel_status["opensearch_bm25"] = "available" if open_hits else "ready_no_matches"
-        merge_symbol_hits(open_hits, "opensearch_bm25")
-    except RuntimeError:
-        channel_status["opensearch_bm25"] = "unavailable"
-        logger.info("OpenSearch retrieval is unavailable")
-
     settings = get_settings()
+    if settings.opensearch_url:
+        try:
+            open_hits = search_opensearch(repository_id, effective_commit, q, limit)
+            channel_status["opensearch_bm25"] = "available" if open_hits else "ready_no_matches"
+            merge_symbol_hits(open_hits, "opensearch_bm25")
+        except RuntimeError:
+            channel_status["opensearch_bm25"] = "unavailable"
+            logger.info("OpenSearch retrieval is unavailable")
+
     if settings.qdrant_url and not settings.ollama_url:
         channel_status["qdrant_dense"] = "waiting_for_ollama"
     elif settings.qdrant_url and settings.ollama_url:
@@ -939,6 +945,7 @@ def _search_code_internal(
 
     results = sorted(fused.values(), key=lambda item: (-item["score"], item["path"]))[:limit]
     return {
+        "repository_id": repository_id,
         "query": q,
         "commit_hash": effective_commit,
         "channels": channel_status,
@@ -1193,6 +1200,7 @@ def get_symbol(
     ).all()
     return {
         **SymbolRead(
+            repository_id=repository_id,
             id=symbol.id,
             name=symbol.name,
             qualified_name=symbol.qualified_name,

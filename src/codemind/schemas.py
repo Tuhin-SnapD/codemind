@@ -147,6 +147,7 @@ class AuditEventRead(BaseModel):
 
 
 class SymbolRead(BaseModel):
+    repository_id: str | None = None
     id: str
     name: str
     qualified_name: str

@@ -94,6 +94,42 @@ def test_language_adapter_extracts_symbols_and_relationship_evidence(
     assert all(edge.start_line >= 1 and edge.evidence for edge in result.relationships)
 
 
+@pytest.mark.parametrize(
+    ("language", "source", "expected"),
+    [
+        ("typescript", "enum Color { Red }", {"Color": "enum"}),
+        ("typescript", "type Label = string;", {"Label": "type"}),
+        ("java", "enum Count { ONE }", {"Count": "enum"}),
+        ("java", "record Pair(int x, int y) {}", {"Pair": "class"}),
+        ("java", "@interface Marker {}", {"Marker": "interface"}),
+        (
+            "typescript",
+            "class Widget { constructor() {} }",
+            {"Widget": "class", "Widget.constructor": "method"},
+        ),
+        (
+            "typescript",
+            "interface Store { get(): string; }",
+            {"Store": "interface", "Store.get": "method"},
+        ),
+        ("javascript", "const increment = x => x + 1;", {"increment": "function"}),
+        ("javascript", "const S = class { m() {} };", {"S": "class", "S.m": "method"}),
+        ("go", "package app\ntype Reader interface { Read() int }\n", {"Reader": "interface"}),
+    ],
+)
+def test_declaration_kinds_without_inheritance(language, source, expected):
+    result = parse_source(source, language)
+
+    assert not result.has_errors
+    symbols = {symbol.qualified_name: symbol for symbol in result.symbols}
+    for qualified_name, kind in expected.items():
+        symbol = symbols[qualified_name]
+        assert symbol.name == qualified_name.split(".")[-1]
+        assert symbol.kind == kind
+        assert symbol.stable_key == f"{kind}:{qualified_name}"
+    assert not {"INHERITS", "IMPLEMENTS"}.intersection(edge.kind for edge in result.relationships)
+
+
 def test_tsx_extension_uses_typescript_jsx_grammar():
     result = parse_source("export function Component(){ return <div/> }", "tsx")
 

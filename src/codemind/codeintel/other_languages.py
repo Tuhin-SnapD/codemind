@@ -17,7 +17,6 @@ DECLARATION_KINDS = {
     "method_declaration": "method",
     "constructor_declaration": "method",
     "class_declaration": "class",
-    "class_expression": "class",
     "interface_declaration": "interface",
     "enum_declaration": "enum",
     "record_declaration": "class",
@@ -83,6 +82,8 @@ def _declaration(node: Node, language: str) -> tuple[Node, str] | None:
         return node, kind
     if node.type == "variable_declarator" and language in {"javascript", "typescript", "tsx"}:
         value = node.child_by_field_name("value")
+        if value and value.type == "class":
+            return node, "class"
         if value and value.type in {"arrow_function", "function", "function_expression"}:
             return node, "function"
     return None

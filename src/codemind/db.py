@@ -1,8 +1,9 @@
 from collections.abc import Generator
 from pathlib import Path
+from threading import Lock
 
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Session
 
 from codemind.config import get_settings
 
@@ -11,13 +12,17 @@ class Base(DeclarativeBase):
     pass
 
 
-def make_engine(url: str | None = None):
-    database_url = url or get_settings().database_url
-    is_sqlite = database_url.startswith("sqlite")
-    connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
+def ensure_sqlite_directory(database_url: str) -> None:
     if database_url.startswith("sqlite:///") and ":memory:" not in database_url:
         db_path = database_url.removeprefix("sqlite:///")
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+
+
+def make_engine(url: str | None = None) -> Engine:
+    database_url = url or get_settings().database_url
+    is_sqlite = database_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
+    ensure_sqlite_directory(database_url)
     eng = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
     if is_sqlite and ":memory:" not in database_url:
 
@@ -32,8 +37,20 @@ def make_engine(url: str | None = None):
     return eng
 
 
-engine = make_engine()
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+_engine: Engine | None = None
+_engine_lock = Lock()
+
+
+def get_engine() -> Engine:
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            _engine = make_engine()
+        return _engine
+
+
+def SessionLocal() -> Session:
+    return Session(bind=get_engine(), autoflush=False, expire_on_commit=False)
 
 
 def get_db() -> Generator[Session, None, None]:

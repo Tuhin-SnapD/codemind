@@ -90,7 +90,7 @@ def parse_python(content: str) -> ParseResult:
     declaration_names: dict[str, list[str]] = {}
     seen_stable_keys = {module_key}
 
-    def visit(node: Node, scopes: tuple[str, ...], owner_key: str) -> None:
+    def visit(node: Node, scopes: tuple[str, ...], owner_key: str, in_class: bool) -> None:
         definition = _definition(node)
         if definition is not None:
             source_node = node if node.type == "decorated_definition" else definition
@@ -99,7 +99,7 @@ def parse_python(content: str) -> ParseResult:
             qualified = ".".join((*scopes, name))
             if definition.type == "class_definition":
                 kind = "class"
-            elif scopes and any(part[:1].isupper() for part in scopes):
+            elif in_class:
                 kind = "method"
             else:
                 kind = "function"
@@ -120,7 +120,7 @@ def parse_python(content: str) -> ParseResult:
             )
             declaration_names.setdefault(name, []).append(stable_key)
             for child in _named_children(definition):
-                visit(child, (*scopes, name), stable_key)
+                visit(child, (*scopes, name), stable_key, in_class=kind == "class")
             return
 
         if node.type in {"import_statement", "import_from_statement"}:
@@ -154,10 +154,10 @@ def parse_python(content: str) -> ParseResult:
                 )
 
         for child in _named_children(node):
-            visit(child, scopes, owner_key)
+            visit(child, scopes, owner_key, in_class)
 
     for child in _named_children(root):
-        visit(child, (), module_key)
+        visit(child, (), module_key, in_class=False)
 
     # Resolve simple same-file calls only when the name identifies one declaration.
     resolved_relationships: list[ExtractedRelationship] = []

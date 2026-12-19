@@ -43,3 +43,37 @@ def test_distinguishes_redefined_symbols_by_source_location():
     configure = [symbol for symbol in result.symbols if symbol.name == "configure"]
     assert len(configure) == 2
     assert configure[0].stable_key != configure[1].stable_key
+
+
+def test_lowercase_class_owns_methods():
+    result = parse_python("class payment_service:\n    def process(self): pass\n")
+
+    assert result.symbols[-1].stable_key == "method:payment_service.process"
+
+
+def test_local_function_in_method_keeps_qualified_name_and_call_target():
+    result = parse_python(
+        """class Service:
+    def run(self):
+        def helper(): pass
+        return helper()
+"""
+    )
+
+    helper = result.symbols[-1]
+    assert helper.stable_key == "function:Service.run.helper"
+    assert result.relationships[0].target_name == helper.stable_key
+
+
+def test_nested_class_owns_decorated_method_inside_conditional():
+    result = parse_python(
+        """def factory():
+    class outer:
+        class inner:
+            if enabled:
+                @staticmethod
+                def build(): pass
+"""
+    )
+
+    assert result.symbols[-1].stable_key == "method:factory.outer.inner.build"

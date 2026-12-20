@@ -20,7 +20,9 @@ _MAX_TIMEOUT_SECONDS = 300
 
 @app.get("/health")
 def health():
-    return {"status": "ready" if os.getenv("CODEMIND_SANDBOX_TOKEN") else "unconfigured"}
+    if not os.getenv("CODEMIND_SANDBOX_TOKEN"):
+        return JSONResponse({"status": "unconfigured"}, status_code=503)
+    return {"status": "ready"}
 
 
 def _validate_archive(archive_bytes: bytes) -> None:

@@ -5,7 +5,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from codemind import models  # noqa: F401 - register metadata
-from codemind.db import Base
+from codemind.db import Base, ensure_sqlite_directory
 
 config = context.config
 if config.config_file_name:
@@ -28,6 +28,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    ensure_sqlite_directory(config.get_main_option("sqlalchemy.url"))
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

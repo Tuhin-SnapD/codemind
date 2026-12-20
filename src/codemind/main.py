@@ -15,8 +15,8 @@ from codemind.cicd_intel.workflows import analyze_cicd_intelligence, sync_reposi
 from codemind.codeintel.analytics import analyze_codebase_xray, diff_ingestions
 from codemind.codeintel.resolver import extract_route_traces, resolve_cross_file_relationships
 from codemind.config import get_settings
-from codemind.db import Base, engine, get_db
-from codemind.db import SessionLocal as SessionLocal  # noqa: F401 (monkeypatched by tests)
+from codemind.db import Base, get_db, get_engine
+from codemind.db import SessionLocal as SessionLocal  # noqa: F401 (used by tests)
 from codemind.eng_intel.analyzer import analyze_engineering_intelligence, sync_codeowners
 from codemind.github.sync import extract_github_full_name, sync_repository_metadata
 from codemind.github.webhooks import (
@@ -127,7 +127,7 @@ from codemind.worker import enqueue_job, process_ingestion_outbox, process_job_b
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=get_engine())
     yield
 
 

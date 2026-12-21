@@ -7,7 +7,7 @@ RUN apt-get update \
     && pip install "fastapi>=0.115,<1" "uvicorn>=0.30,<1" "docker>=7.1,<8" "pytest>=8.3,<9"
 RUN useradd --create-home --uid 10001 sandbox
 WORKDIR /app
-COPY src/codemind/sandbox_service.py src/codemind/sandbox_child.py ./
+COPY src/codemind/sandbox_service.py src/codemind/sandbox_validation.py src/codemind/sandbox_child.py ./
 # The service needs the mounted Docker socket. Each untrusted child process uses uid 10001.
 USER root
 EXPOSE 8181

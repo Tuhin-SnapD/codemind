@@ -302,7 +302,7 @@ The sample stack is a development profile: it does not provide TLS termination, 
 
 ### Configuration
 
-Settings use the `CODEMIND_` prefix and can be supplied through environment variables or a local `.env` file. See [`.env.example`](.env.example) for development defaults.
+Settings use the `CODEMIND_` prefix and can be supplied through environment variables or a local `.env` file. See [`.env.example`](.env.example) for the application's defaults; Compose can override them.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -340,7 +340,13 @@ Settings use the `CODEMIND_` prefix and can be supplied through environment vari
 | `CODEMIND_NEO4J_PASSWORD` | empty | Neo4j password |
 | `CODEMIND_SANDBOX_URL` | empty | Internal sandbox runner URL; set by Compose |
 | `CODEMIND_SANDBOX_TOKEN` | empty | Shared internal token for the sandbox service |
+| `CODEMIND_SANDBOX_IMAGE` | `codemind-sandbox:latest` | Configured sandbox container image name |
 | `CODEMIND_SANDBOX_TIMEOUT_SECONDS` | `120` | Maximum test command duration, up to 300 seconds |
+
+`NEO4J_PORT` and `NEO4J_PASSWORD` in the example file are Compose inputs, not
+Python settings. Compose publishes Neo4j on the selected host port and passes
+its password to both Neo4j and the application. For a separately managed
+database, set the application's `CODEMIND_NEO4J_*` variables instead.
 
 ## API surface
 

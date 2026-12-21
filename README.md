@@ -22,6 +22,7 @@ python_version: "3.12"
 **Ask a codebase questions and get answers with commit-pinned citations.** CodeMind indexes a Git repository into files, symbols, relationships, routes, tests, dependencies, ownership and CI history, then traces evidence across them, so an answer points at a repository, commit, path, symbol and line range instead of a summary you have to trust.
 
 Try it without installing anything: **<https://tuhin-snapd-codemind.hf.space/>**
+See [how the Space launcher works](docs/huggingface-space.md) to run it locally.
 
 > **Status:** Phases 1-7 are implemented. Phase 8 includes reviewable patch proposals and an opt-in, no-network sandbox runner. Automated patch generation, broader language test images, and deployed sandbox hardening remain future work. See [Implementation status](#implementation-status).
 

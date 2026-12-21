@@ -35,7 +35,9 @@ from codemind.sandbox_validation import (
 TOKEN = "secret-token"
 
 
-def assert_rejected(status_code: int, detail: str, validate: Callable[..., object], *args) -> None:
+def assert_rejected(
+    status_code: int, detail: str, validate: Callable[..., object], *args
+) -> None:
     with pytest.raises(SandboxValidationError) as excinfo:
         validate(*args)
     assert excinfo.value.status_code == status_code
@@ -106,7 +108,7 @@ def test_require_authorized_accepts_the_configured_token(authorization: str) -> 
         "Bearer",
         "Bearer ",
         f"bearer {TOKEN}",
-        f"Bearer  {TOKEN}",
+        "Bearer  " + TOKEN,
         f"Bearer {TOKEN} ",
         "Bearer wrong-token",
     ],
@@ -144,7 +146,9 @@ def test_parse_execution_settings_accepts_the_documented_boundaries() -> None:
         (command_header(["pytest"]), "1.5"),
     ],
 )
-def test_parse_execution_settings_rejects_undecodable_settings(header: str, timeout: str) -> None:
+def test_parse_execution_settings_rejects_undecodable_settings(
+    header: str, timeout: str
+) -> None:
     assert_rejected(
         422, "Invalid sandbox execution settings", parse_execution_settings, header, timeout
     )
@@ -205,7 +209,11 @@ def test_validate_archive_length_requires_an_exact_match() -> None:
     validate_archive_length(b"archive", 7)
     for declared in (6, 8):
         assert_rejected(
-            422, "Sandbox archive length did not match", validate_archive_length, b"archive", declared
+            422,
+            "Sandbox archive length did not match",
+            validate_archive_length,
+            b"archive",
+            declared,
         )
 
 
@@ -247,7 +255,10 @@ def test_validate_archive_treats_a_drive_letter_as_a_plain_relative_name() -> No
 )
 def test_validate_archive_rejects_unsafe_paths(name: str) -> None:
     assert_rejected(
-        422, "Sandbox archive contains an unsafe path", validate_archive, archive_of(file_entry(name))
+        422,
+        "Sandbox archive contains an unsafe path",
+        validate_archive,
+        archive_of(file_entry(name)),
     )
 
 
@@ -261,7 +272,14 @@ def test_validate_archive_rejects_unsafe_paths(name: str) -> None:
         special_entry("device", tarfile.CHARTYPE),
         special_entry("device", tarfile.BLKTYPE),
     ],
-    ids=["symlink-absolute", "symlink-relative", "hardlink", "fifo", "char-device", "block-device"],
+    ids=[
+        "symlink-absolute",
+        "symlink-relative",
+        "hardlink",
+        "fifo",
+        "char-device",
+        "block-device",
+    ],
 )
 def test_validate_archive_rejects_non_regular_entries(entry: tuple[tarfile.TarInfo, bytes]) -> None:
     assert_rejected(
@@ -277,7 +295,7 @@ def test_validate_archive_rejects_non_regular_entries(entry: tuple[tarfile.TarIn
     [b"", b"this is not a tar archive", archive_of(file_entry("module.py"), mode="w:gz")],
     ids=["empty", "garbage", "gzip-compressed"],
 )
-def test_validate_archive_rejects_input_that_is_not_an_uncompressed_tar(archive_bytes: bytes) -> None:
+def test_validate_archive_rejects_non_tar_input(archive_bytes: bytes) -> None:
     assert_rejected(
         422, "Sandbox input is not a valid tar archive", validate_archive, archive_bytes
     )
@@ -291,7 +309,12 @@ def test_validate_archive_rejects_too_many_entries(monkeypatch: pytest.MonkeyPat
         413,
         "Sandbox archive has too many files",
         validate_archive,
-        archive_of(file_entry("a.py"), file_entry("b.py"), file_entry("c.py"), file_entry("d.py")),
+        archive_of(
+            file_entry("a.py"),
+            file_entry("b.py"),
+            file_entry("c.py"),
+            file_entry("d.py"),
+        ),
     )
 
 

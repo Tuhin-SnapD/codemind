@@ -35,9 +35,7 @@ from codemind.sandbox_validation import (
 TOKEN = "secret-token"
 
 
-def assert_rejected(
-    status_code: int, detail: str, validate: Callable[..., object], *args
-) -> None:
+def assert_rejected(status_code: int, detail: str, validate: Callable[..., object], *args) -> None:
     with pytest.raises(SandboxValidationError) as excinfo:
         validate(*args)
     assert excinfo.value.status_code == status_code
@@ -146,9 +144,7 @@ def test_parse_execution_settings_accepts_the_documented_boundaries() -> None:
         (command_header(["pytest"]), "1.5"),
     ],
 )
-def test_parse_execution_settings_rejects_undecodable_settings(
-    header: str, timeout: str
-) -> None:
+def test_parse_execution_settings_rejects_undecodable_settings(header: str, timeout: str) -> None:
     assert_rejected(
         422, "Invalid sandbox execution settings", parse_execution_settings, header, timeout
     )
@@ -200,9 +196,7 @@ def test_validate_content_length_accepts_the_documented_range(content_length: in
 
 @pytest.mark.parametrize("content_length", [0, -1, MAX_ARCHIVE_BYTES + 1])
 def test_validate_content_length_rejects_sizes_outside_the_range(content_length: int) -> None:
-    assert_rejected(
-        413, "Sandbox archive size is invalid", validate_content_length, content_length
-    )
+    assert_rejected(413, "Sandbox archive size is invalid", validate_content_length, content_length)
 
 
 def test_validate_archive_length_requires_an_exact_match() -> None:

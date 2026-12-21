@@ -328,8 +328,10 @@ def extract_route_traces(db: Session, ingestion: Ingestion) -> list[dict]:
             continue
 
         if sym.kind in {"function", "method"}:
-            match = _PY_ROUTE_RE.search(sym.source) or _JS_ROUTE_RE.search(sym.source)
-            if match:
+            matches = list(_PY_ROUTE_RE.finditer(sym.source)) or list(
+                _JS_ROUTE_RE.finditer(sym.source)
+            )
+            for match in matches:
                 method = match.group(1).upper()
                 route_path = match.group(3)
                 routes.append((method, route_path, sym, sfile))

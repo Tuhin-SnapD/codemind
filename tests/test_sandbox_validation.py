@@ -269,7 +269,7 @@ def test_validate_archive_rejects_unsafe_paths(name: str) -> None:
         special_entry("link.py", tarfile.SYMTYPE, "module.py"),
         special_entry("link.py", tarfile.LNKTYPE, "/etc/passwd"),
         special_entry("pipe", tarfile.FIFOTYPE),
-        special_entry("device", tarfile.CHARTYPE),
+        special_entry("device", tarfile.CHRTYPE),
         special_entry("device", tarfile.BLKTYPE),
     ],
     ids=[

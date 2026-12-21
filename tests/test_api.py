@@ -161,6 +161,83 @@ def test_cross_file_resolution_and_route_traces(tmp_path, monkeypatch, api_clien
     assert any(t["name"] == "test_total_endpoint" for t in routes[0]["tests"])
 
 
+def test_stacked_route_decorators_emit_all_traces(tmp_path, monkeypatch, api_client):
+    source = tmp_path / "stacked_routes"
+    (source / "pkg").mkdir(parents=True)
+    (source / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (source / "pkg" / "api.py").write_text(
+        "@router.get('/items/{item_id}')\n"
+        "@router.get('/legacy/items/{item_id}')\n"
+        "def get_item(item_id):\n"
+        "    return item_id\n\n"
+        "@router.get('/orders')\n"
+        "@router.get('/legacy/orders')\n"
+        "@router.post('/orders')\n"
+        "def handle_orders():\n"
+        "    return 'ok'\n",
+        encoding="utf-8",
+    )
+    (source / "pkg" / "routes.js").write_text(
+        "function registerRoutes(router) {\n"
+        "  router.get('/js/items', () => 'items');\n"
+        "  router.post('/js/items', () => 'created');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    repo = Repo.init(source)
+    writer = repo.config_writer()
+    writer.set_value("user", "name", "CodeMind Test")
+    writer.set_value("user", "email", "codemind@example.invalid")
+    writer.release()
+    repo.index.add(["pkg/__init__.py", "pkg/api.py", "pkg/routes.js"])
+    repo.index.commit("stacked route decorators fixture")
+    monkeypatch.setattr(
+        "codemind.ingestion.get_settings",
+        lambda: SimpleNamespace(
+            allowed_local_roots=[str(tmp_path)],
+            max_repository_files=100,
+            max_file_bytes=100_000,
+            max_total_bytes=1_000_000,
+        ),
+    )
+
+    created = api_client.post(
+        "/api/v1/repositories",
+        json={"name": "stacked_routes", "source_type": "local", "source": str(source)},
+    )
+    assert created.status_code == 201
+    repo_id = created.json()["id"]
+    job = api_client.post(f"/api/v1/repositories/{repo_id}/ingestions", json={"ref": "HEAD"}).json()
+    assert api_client.get(f"/api/v1/ingestions/{job['id']}").json()["state"] == "succeeded"
+
+    traces_resp = api_client.get(f"/api/v1/repositories/{repo_id}/traces")
+    assert traces_resp.status_code == 200
+    routes = traces_resp.json()["routes"]
+
+    item_routes = [r for r in routes if r["handler"]["name"] == "get_item"]
+    assert [(r["method"], r["route"]) for r in item_routes] == [
+        ("GET", "/items/{item_id}"),
+        ("GET", "/legacy/items/{item_id}"),
+    ]
+    assert len({r["handler"]["symbol_id"] for r in item_routes}) == 1
+
+    order_routes = [r for r in routes if r["handler"]["name"] == "handle_orders"]
+    assert [(r["method"], r["route"]) for r in order_routes] == [
+        ("GET", "/orders"),
+        ("GET", "/legacy/orders"),
+        ("POST", "/orders"),
+    ]
+    assert len({r["handler"]["symbol_id"] for r in order_routes}) == 1
+
+    js_routes = [r for r in routes if r["handler"]["name"] == "registerRoutes"]
+    assert [(r["method"], r["route"]) for r in js_routes] == [
+        ("GET", "/js/items"),
+        ("POST", "/js/items"),
+    ]
+    assert len({r["handler"]["symbol_id"] for r in js_routes}) == 1
+
+
 def test_commit_time_machine_diff(tmp_path, monkeypatch, api_client):
     source = tmp_path / "timemachine"
     source.mkdir()

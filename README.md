@@ -42,6 +42,8 @@ uvicorn codemind.main:app --reload
 
 The workbench is at <http://127.0.0.1:8000/>, the interactive API reference at <http://127.0.0.1:8000/docs>.
 
+See a [full end-to-end example](examples/walkthrough/README.md) with expected evidence for each step.
+
 Register a public repository and index its default branch:
 
 ```bash

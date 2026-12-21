@@ -1,21 +1,32 @@
 """Internal Docker-backed sandbox manager; child containers have no network access."""
 
-import base64
-import hmac
-import io
 import json
 import os
-import tarfile
 
 import docker
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+try:
+    from codemind.sandbox_validation import (
+        SandboxValidationError,
+        parse_execution_settings,
+        require_authorized,
+        validate_archive,
+        validate_archive_length,
+        validate_content_length,
+    )
+except ModuleNotFoundError:  # Dockerfile.sandbox copies these modules flat into /app.
+    from sandbox_validation import (  # type: ignore[no-redef]
+        SandboxValidationError,
+        parse_execution_settings,
+        require_authorized,
+        validate_archive,
+        validate_archive_length,
+        validate_content_length,
+    )
+
 app = FastAPI(title="CodeMind Sandbox Runner", telemetry={"logs": False})
-_MAX_ARCHIVE_BYTES = 80_000_000
-_MAX_FILES = 20_000
-_MAX_FILE_BYTES = 20_000_000
-_MAX_TIMEOUT_SECONDS = 300
 
 
 @app.get("/health")
@@ -25,35 +36,6 @@ def health():
     return {"status": "ready"}
 
 
-def _validate_archive(archive_bytes: bytes) -> None:
-    try:
-        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:") as archive:
-            entries = archive.getmembers()
-    except (tarfile.TarError, OSError) as exc:
-        raise HTTPException(
-            status_code=422, detail="Sandbox input is not a valid tar archive"
-        ) from exc
-    if len(entries) > _MAX_FILES + 1:
-        raise HTTPException(status_code=413, detail="Sandbox archive has too many files")
-    total_size = 0
-    for entry in entries:
-        path = entry.name.replace("\\", "/")
-        parts = path.split("/")
-        if path.startswith("/") or any(part in {"", ".", ".."} for part in parts):
-            raise HTTPException(status_code=422, detail="Sandbox archive contains an unsafe path")
-        if not (entry.isfile() or entry.isdir()):
-            raise HTTPException(
-                status_code=422, detail="Sandbox archive may contain only regular files"
-            )
-        if entry.size > _MAX_FILE_BYTES:
-            raise HTTPException(
-                status_code=413, detail="Sandbox archive contains an oversized file"
-            )
-        total_size += entry.size
-        if total_size > _MAX_ARCHIVE_BYTES:
-            raise HTTPException(status_code=413, detail="Sandbox archive exceeds the size limit")
-
-
 @app.post("/execute")
 async def execute(
     request: Request,
@@ -61,34 +43,21 @@ async def execute(
     x_codemind_test_command: str = Header(default=""),
     x_codemind_timeout: str = Header(default="120"),
 ):
-    expected = os.getenv("CODEMIND_SANDBOX_TOKEN", "")
-    supplied = authorization.removeprefix("Bearer ")
-    if not expected or not hmac.compare_digest(supplied, expected):
-        raise HTTPException(status_code=401, detail="Unauthorized")
     try:
-        command_json = base64.urlsafe_b64decode(x_codemind_test_command.encode()).decode("utf-8")
-        command = json.loads(command_json)
-        timeout_seconds = int(x_codemind_timeout)
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=422, detail="Invalid sandbox execution settings") from exc
-    if (
-        not isinstance(command, list)
-        or not command
-        or len(command) > 16
-        or command[0] not in {"python", "python3", "pytest"}
-        or any(not isinstance(arg, str) or len(arg) > 512 or "\x00" in arg for arg in command)
-        or timeout_seconds < 1
-        or timeout_seconds > _MAX_TIMEOUT_SECONDS
-    ):
-        raise HTTPException(status_code=422, detail="Unsupported sandbox execution settings")
-    content_length = int(request.headers.get("content-length", "0"))
-    if content_length < 1 or content_length > _MAX_ARCHIVE_BYTES:
-        raise HTTPException(status_code=413, detail="Sandbox archive size is invalid")
+        require_authorized(authorization, os.getenv("CODEMIND_SANDBOX_TOKEN", ""))
+        command, timeout_seconds = parse_execution_settings(
+            x_codemind_test_command, x_codemind_timeout
+        )
+        content_length = int(request.headers.get("content-length", "0"))
+        validate_content_length(content_length)
+    except SandboxValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     archive_bytes = await request.body()
-    if len(archive_bytes) != content_length:
-        raise HTTPException(status_code=422, detail="Sandbox archive length did not match")
-    _validate_archive(archive_bytes)
-
+    try:
+        validate_archive_length(archive_bytes, content_length)
+        validate_archive(archive_bytes)
+    except SandboxValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     client = None
     container = None
     try:

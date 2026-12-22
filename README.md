@@ -358,11 +358,18 @@ MIT, see LICENSE
 
 ## Feedback and issues
 
-Bugs and feature requests go to the issue tracker: <https://github.com/Tuhin-SnapD/codemind/issues/new/choose>. Please do not file security problems publicly - see [SECURITY.md](SECURITY.md) for private reporting through GitHub Security Advisories.
+Bugs and feature requests go to the issue tracker: <https://github.com/Tuhin-SnapD/codemind/issues/new/choose>. Please do not report security problems publicly - see [SECURITY.md](SECURITY.md) for private reporting through GitHub Security Advisories.
 
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the process: fork, branch, add tests for new behaviour, run `pytest` and `ruff check .` locally, then open a pull request against `main`. Pull requests run the same CI as `main` (ruff, pytest, Docker build, Trivy filesystem scan) before review.
+
+## Build and test
+
+- Build the images: `docker compose build`
+- Run the stack: `docker compose up`
+- Tests: `python -m pytest`
+- Lint: `python -m ruff check .`
 
 ## Supported versions
 

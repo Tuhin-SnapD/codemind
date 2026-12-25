@@ -1,12 +1,14 @@
+import json
 from types import SimpleNamespace
 
+import pytest
 from git import Repo as GitRepo
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, aliased
 
 from codemind.db import Base
 from codemind.ingestion import ingest_repository
-from codemind.models import Ingestion, Relationship, Repository, SourceFile, Symbol
+from codemind.models import AuditEvent, Ingestion, Relationship, Repository, SourceFile, Symbol
 
 
 def test_ingests_local_git_commit_with_python_symbols_and_evidence(tmp_path, monkeypatch):
@@ -226,3 +228,58 @@ def test_incremental_ingestion_reuses_unchanged_files_and_matches_full_build(tmp
         assert file_snapshot(incremental.id) == file_snapshot(clean.id)
         assert symbol_snapshot(incremental.id) == symbol_snapshot(clean.id)
         assert relationship_snapshot(incremental.id) == relationship_snapshot(clean.id)
+
+
+@pytest.fixture
+def ingest_files(tmp_path, monkeypatch):
+    source = tmp_path / "sample"
+    git_repo = GitRepo.init(source)
+    git_repo.config_writer().set_value("user", "name", "CodeMind Test").release()
+    git_repo.config_writer().set_value("user", "email", "codemind@example.invalid").release()
+    settings = SimpleNamespace(
+        allowed_local_roots=[str(tmp_path)],
+        max_repository_files=100,
+        max_file_bytes=1024,
+        max_total_bytes=2300,
+    )
+    monkeypatch.setattr("codemind.ingestion.get_settings", lambda: settings)
+    database = create_engine("sqlite://")
+    Base.metadata.create_all(database)
+    with Session(database, expire_on_commit=False) as session:
+        repository = Repository(name="sample", source=str(source), source_type="local")
+        session.add(repository)
+        session.flush()
+
+        def ingest(files):
+            for path, data in files.items():
+                (source / path).write_bytes(data)
+            git_repo.index.add(list(files))
+            git_repo.index.commit("update files")
+            job = Ingestion(repository_id=repository.id, requested_ref="HEAD", state="queued")
+            session.add(job)
+            return ingest_repository(session, job)
+
+        yield ingest, session
+
+
+def test_file_growing_past_limit_is_audited_and_removed(ingest_files):
+    ingest, session = ingest_files
+    first = ingest({"growing.py": b"#" * 1024, "stable.py": b"value = 1"})
+    assert first.files_indexed == 2
+
+    second = ingest({"growing.py": b"#" * 1200})
+    assert second.state == "succeeded", second.error
+    assert second.files_deleted == 1
+    assert second.files_skipped == 1
+    assert second.files_reused == 1
+    assert [file.path for file in second.files] == ["stable.py"]
+    event = session.scalars(select(AuditEvent).where(AuditEvent.resource_id == second.id)).one()
+    assert event.commit_hash == second.commit_hash
+    assert json.loads(event.metadata_json) == {"path": "growing.py", "size_bytes": 1200}
+
+
+def test_oversized_files_count_in_full_toward_repository_limit(ingest_files):
+    ingest, _ = ingest_files
+    result = ingest({"a.py": b"#" * 1200, "b.py": b"#" * 1200})
+    assert result.state == "failed"
+    assert result.error == "Repository exceeds configured source byte limit"

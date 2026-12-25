@@ -92,6 +92,7 @@ class IngestionRead(BaseModel):
     files_reused: int
     files_changed: int
     files_deleted: int
+    files_skipped: int = 0
     error: str | None
     created_at: datetime
     completed_at: datetime | None

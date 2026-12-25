@@ -30,7 +30,7 @@ _JS_ROUTE_RE = re.compile(
 _STRING_LITERAL_RE = re.compile(r"""(['"])(/[^'"\s]{2,})\1""")
 
 
-def _module_candidates(path: str) -> list[str]:
+def _module_candidates(path: str, package_dirs: set[str]) -> list[str]:
     """Return dotted Python module names that can refer to an indexed file path."""
     normalized = path.replace("\\", "/")
     if not normalized.endswith(".py"):
@@ -38,11 +38,15 @@ def _module_candidates(path: str) -> list[str]:
     stem = normalized[:-3]
     if stem.endswith("/__init__"):
         stem = stem[: -len("/__init__")]
-    dotted = stem.replace("/", ".")
-    candidates = [dotted]
-    if dotted.startswith("src."):
-        candidates.append(dotted[4:])
-    return list(dict.fromkeys(c for c in candidates if c))
+    parts = stem.split("/")
+    candidates = []
+    for offset in range(len(parts)):
+        candidates.append(".".join(parts[offset:]))
+        prefix = "/".join(parts[: offset + 1])
+        # Keep the existing src alias, but never strip other package directories.
+        if prefix != "src" and prefix in package_dirs:
+            break
+    return candidates
 
 
 def _resolve_py_relative(current_path: str, module_spec: str) -> str:
@@ -107,10 +111,18 @@ def resolve_cross_file_relationships(db: Session, ingestion: Ingestion) -> int:
 
     files_by_id = {f.id: f for f in files}
     files_by_path = {f.path.replace("\\", "/"): f for f in files}
-    module_to_file: dict[str, SourceFile] = {}
-    for file_row in files:
-        for mod in _module_candidates(file_row.path):
-            module_to_file.setdefault(mod, file_row)
+    package_dirs = {
+        posixpath.dirname(path) for path in files_by_path if path.endswith("/__init__.py")
+    }
+    # Prefer exact names, then the fewest stripped directories. Break ties by
+    # normalized path so the result never depends on database row order.
+    module_paths: dict[str, tuple[int, str]] = {}
+    for path in files_by_path:
+        for depth, mod in enumerate(_module_candidates(path, package_dirs)):
+            rank = (depth, path)
+            if mod not in module_paths or rank < module_paths[mod]:
+                module_paths[mod] = rank
+    module_to_file = {mod: files_by_path[path] for mod, (_, path) in module_paths.items()}
 
     symbols = list(
         db.scalars(

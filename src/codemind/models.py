@@ -121,6 +121,7 @@ class Ingestion(Base):
     files_reused: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     files_changed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     files_deleted: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    files_skipped: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

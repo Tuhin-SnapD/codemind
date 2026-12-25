@@ -75,6 +75,7 @@ def test_local_repository_ingestion_api_returns_commit_bound_symbol(
     assert completed["files_changed"] == 1
     assert completed["files_reused"] == 0
     assert completed["files_deleted"] == 0
+    assert completed["files_skipped"] == 0
     symbols = api_client.get(f"/api/v1/repositories/{repository_id}/symbols?q=validate").json()
     assert len(symbols) == 1
     assert symbols[0]["path"] == "app.py"

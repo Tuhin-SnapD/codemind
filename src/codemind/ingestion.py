@@ -27,6 +27,7 @@ from codemind.models import (
 from codemind.models import (
     Relationship as RelationshipRow,
 )
+from codemind.security import record_audit_event
 
 IGNORED_DIRS = {
     ".git",
@@ -308,18 +309,34 @@ def ingest_repository(db: Session, ingestion: Ingestion) -> Ingestion:
                     )
                 }
 
+            settings = get_settings()
             file_count = 0
             total_bytes = 0
             current_paths: set[str] = set()
             for path, language, blob in _walk_tree(commit.tree):
                 file_count += 1
-                current_paths.add(path)
-                if file_count > get_settings().max_repository_files:
+                if file_count > settings.max_repository_files:
                     raise IngestionError("Repository exceeds configured source file limit")
-                raw = blob.data_stream.read(get_settings().max_file_bytes + 1)
-                total_bytes += len(raw)
-                if total_bytes > get_settings().max_total_bytes:
+                total_bytes += blob.size
+                if total_bytes > settings.max_total_bytes:
                     raise IngestionError("Repository exceeds configured source byte limit")
+                if blob.size > settings.max_file_bytes:
+                    ingestion.files_skipped += 1
+                    record_audit_event(
+                        db,
+                        action="ingestion.file_too_large",
+                        resource_type="ingestion",
+                        resource_id=ingestion.id,
+                        organization_id=repo.organization_id,
+                        repository_id=repo.id,
+                        commit_hash=commit_hash,
+                        outcome="skipped",
+                        metadata={"path": path, "size_bytes": blob.size},
+                    )
+                    continue
+
+                current_paths.add(path)
+                raw = blob.data_stream.read(blob.size)
                 previous_file = previous_files.get(path)
                 blob_hash = hashlib.sha256(raw).hexdigest()
                 if previous_file and previous_file.blob_hash == blob_hash:

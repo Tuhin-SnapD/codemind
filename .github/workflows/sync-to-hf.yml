@@ -1,1 +1,34 @@
-{name: "Sync to the Hugging Face Space", on: {push: {branches: [main]}, workflow_dispatch: null}, permissions: {id-token: write, contents: read}, jobs: {sync: {runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v7}, {name: "Install the hf CLI", run: "curl -LsSf https://hf.co/cli/install.sh | bash && echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\""}, {name: "Upload this repository to the Space", env: {HF_OIDC_RESOURCE: "spaces/Tuhin-SnapD/codemind"}, run: "hf upload Tuhin-SnapD/codemind . . --repo-type space"}]}}}
+name: Sync to the Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The README frontmatter is the Space's build configuration. Without it
+      # the Space stops with "Missing configuration in README", so fail here
+      # instead of uploading a README that cannot configure the Space.
+      - name: Check the Space metadata
+        run: |
+          grep -q '^sdk: ' README.md
+          grep -q '^app_file: space/app.py' README.md
+
+      - name: Install the hf CLI
+        run: |
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Upload this repository to the Space
+        env:
+          HF_OIDC_RESOURCE: spaces/Tuhin-SnapD/codemind
+        run: hf upload Tuhin-SnapD/codemind . . --repo-type space

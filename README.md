@@ -11,60 +11,13 @@ license: mit
 short_description: Commit-aware codebase intelligence workbench
 python_version: "3.12"
 ---
-
 # CodeMind
 
-[![CI](https://github.com/Tuhin-SnapD/codemind/actions/workflows/central-ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/codemind/actions/workflows/central-ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
-[![Live demo](https://img.shields.io/badge/demo-live%20on%20Hugging%20Face-yellow.svg)](https://tuhin-snapd-codemind.hf.space/)
+**Commit-aware codebase intelligence and evidence-backed engineering investigation.**
 
-**Ask a codebase questions and get answers with commit-pinned citations.** CodeMind indexes a Git repository into files, symbols, relationships, routes, tests, dependencies, ownership and CI history, then traces evidence across them, so an answer points at a repository, commit, path, symbol and line range instead of a summary you have to trust.
+CodeMind indexes Git repositories into a commit-pinned model of files, symbols, relationships, routes, tests, dependencies, ownership, and CI history. It combines syntax-aware parsing, hybrid retrieval, bounded graph traversal, GitHub integration, and deterministic analytics so engineers can investigate code with answers tied to exact source locations rather than unverifiable summaries.
 
-Try it without installing anything: **<https://tuhin-snapd-codemind.hf.space/>**
-See [how the Space launcher works](docs/huggingface-space.md) to run it locally.
-
-> **Status:** Phases 1-7 are implemented. Phase 8 includes reviewable patch proposals and an opt-in, no-network sandbox runner. Automated patch generation, broader language test images, and deployed sandbox hardening remain future work. See [Implementation status](#implementation-status).
-
-## Quickstart
-
-Local, SQLite, no external services, about two minutes:
-
-```bash
-git clone https://github.com/Tuhin-SnapD/codemind.git
-cd codemind
-python -m venv .venv && source .venv/bin/activate        # Windows: py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-export CODEMIND_DATABASE_URL="sqlite:///./.codemind-data/codemind.db"   # Windows: $env:CODEMIND_DATABASE_URL="sqlite:///./.codemind-data/codemind.db"
-python -m alembic upgrade head
-uvicorn codemind.main:app --reload
-```
-
-The workbench is at <http://127.0.0.1:8000/>, the interactive API reference at <http://127.0.0.1:8000/docs>.
-
-See a [full end-to-end example](examples/walkthrough/README.md) with expected evidence for each step.
-
-Register a public repository and index its default branch:
-
-```bash
-REPO_ID=$(curl -s -X POST http://127.0.0.1:8000/api/v1/repositories \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"codemind","source_type":"github","source":"https://github.com/Tuhin-SnapD/codemind"}' \
-  | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-
-curl -s -X POST "http://127.0.0.1:8000/api/v1/repositories/$REPO_ID/ingestions" \
-  -H 'Content-Type: application/json' -d '{"ref":"main"}'
-```
-
-Then ask the index a question:
-
-```bash
-curl -s "http://127.0.0.1:8000/api/v1/repositories/$REPO_ID/search?q=RepositoryService"
-```
-
-Every result carries its commit, path, exact line range and source excerpt. `/traces` follows a route into handlers, downstream callees and tests; `/diff` reports the symbol and caller footprint of a change; `/xray` gives language mix and unresolved-call metrics. The full route list is in [API surface](#api-surface).
-
-Prefer containers? `docker compose up --build` runs PostgreSQL, the API, the worker and the optional search and graph adapters. See [Docker Compose](#docker-compose).
+> **Project status:** CodeMind 2.0 Phases 1–7 are implemented. This includes durable jobs, organizations/RBAC/audit, GitHub App and webhook sync, PR impact analysis and Check Runs, bounded AI investigations with citation validation, engineering intelligence, dependency vulnerability reachability, and CI/CD intelligence. Reviewable patch proposals and the isolated sandbox runner remain Phase 8.
 
 ## What CodeMind does
 
@@ -96,25 +49,25 @@ CodeMind is a modular FastAPI monolith plus a separate durable worker process. T
 
 ```mermaid
 flowchart LR
-  UI[CodeMind workbench UI] --> API[FastAPI API]
-  API --> PG[(PostgreSQL or SQLite)]
-  API -->|enqueue jobs| PG
-  WORKER[CodeMind worker] --> PG
-  WORKER --> GIT[Git workspace]
-  WORKER --> PARSER[Tree-sitter and resolver]
-  WORKER --> IDX[Derived index writers]
-  PARSER --> PG
-  IDX --> OS[(OpenSearch)]
-  IDX --> Q[(Qdrant)]
-  IDX --> N[(Neo4j)]
-  API --> RET[Hybrid retrieval and citations]
-  RET --> PG
-  RET --> OS
-  RET --> Q
-  RET --> N
-  API --> GH[GitHub App and REST API]
-  API --> LLM[Ollama or deterministic synthesis]
-  API --> UI
+ UI[CodeMind workbench UI] --> API[FastAPI API]
+ API --> PG[(PostgreSQL or SQLite)]
+ API -->|enqueue jobs| PG
+ WORKER[CodeMind worker] --> PG
+ WORKER --> GIT[Git workspace]
+ WORKER --> PARSER[Tree-sitter and resolver]
+ WORKER --> IDX[Derived index writers]
+ PARSER --> PG
+ IDX --> OS[(OpenSearch)]
+ IDX --> Q[(Qdrant)]
+ IDX --> N[(Neo4j)]
+ API --> RET[Hybrid retrieval and citations]
+ RET --> PG
+ RET --> OS
+ RET --> Q
+ RET --> N
+ API --> GH[GitHub App and REST API]
+ API --> LLM[Ollama or deterministic synthesis]
+ API --> UI
 ```
 
 `compose.yaml` also runs Redis. The durable job queue itself is PostgreSQL-backed, so the API, worker, and tests work without an external broker; Redis is included as an optional coordination service for the container profile.
@@ -197,7 +150,7 @@ When evidence is insufficient, CodeMind reports what remains unknown rather than
 
 ## Workbench UI
 
-The workbench at `/` is served by FastAPI with static assets under `/static`. It is a dark-first, full-width engineering workbench with a Light/Dark toggle, sticky command bar, repository switcher, live index pulse, repository management, and seven workspaces:
+The workbench at `/` is served by FastAPI with static assets under `/static`. It is a dark-first, full-width engineering workbench with a Light/Dark toggle, sticky command bar, repository switcher, live index pulse, repository management, and six workspaces:
 
 - **Repository Intelligence** — Ask & Search, Graph Explorer, Route Traces, Time Machine, Codebase X-Ray, and the full-file citation drawer.
 - **GitHub Intelligence** — Installations, synced branches/commits/PRs/issues/releases, PR impact analysis, architecture rules, Check Runs with inline annotations, webhook delivery logs, and the webhook simulator.
@@ -205,7 +158,6 @@ The workbench at `/` is served by FastAPI with static assets under `/static`. It
 - **AI Investigations** — Structured facts/inferences/hypotheses, reasoning trace timeline, citation drawer, and investigation history.
 - **Security & Dependencies** — Dependency inventory, advisory table, reachability status, and graph-jump evidence.
 - **Platform Operations** — Organizations, current identity, repository permissions, durable jobs and retry, index outbox status, and immutable audit events.
-- **Patch Review** — Save a diff against an exact indexed commit, review it before execution, and request a bounded isolated Python test run.
 
 ## Implementation status
 
@@ -218,21 +170,9 @@ The workbench at `/` is served by FastAPI with static assets under `/static`. It
 | 5 | Git churn/bug-fix mining, CODEOWNERS, technical debt, architecture drift, contract diffs | Implemented |
 | 6 | Dependency parsing, OSV advisories, graph reachability, security workspace | Implemented |
 | 7 | GitHub Actions workflow parsing, run correlation, flaky detection, targeted test recommendations | Implemented |
-| 8 | Reviewable patch proposals, isolated no-network sandbox execution, final workbench consolidation | Initial implementation available; generation and deployment hardening remain |
+| 8 | Reviewable patch proposals, isolated no-network sandbox execution, final workbench consolidation | Planned |
 
-Current database history is `0001` through `0010`. The canonical schema, API contracts, and existing endpoints are preserved as the platform evolves.
-
-## Planned extension: Agent Gateway and token efficiency
-
-A planned workstream will let external coding agents use CodeMind through MCP and an additive REST API, backed by the same repository search, symbol, graph, route, investigation, security, and engineering services already used by CodeMind. It also plans progressive L1/L2/L3 context, scoped agent credentials, Python and TypeScript SDKs, durable token and request telemetry, reproducible savings benchmarks, agent integrations, and a new Agent Analytics workspace.
-
-The planned MCP registry includes `search_codebase`, `get_repository_summary`, `get_symbol`, `get_callers`, `get_callees`, `trace_execution`, `analyze_impact`, `find_tests`, `get_architecture`, `get_dependencies`, `get_file_context`, `investigate_bug`, `compare_commits`, `get_repository_routes`, `get_code_ownership`, and `get_change_history`. Each operation will report its actual implementation status, language coverage, heuristic limitations, repository/commit provenance, and cited evidence.
-
-The planned Agent Analytics workspace covers overview, agent performance, session exploration, paired benchmarks, repository economics, and integration management. Metrics will distinguish measured values, estimator-based values, and benchmark results. Token savings are planned as `baseline input tokens - CodeMind input tokens`; cost avoided remains an estimate unless supported by provider usage and documented pricing data. Reports will include citation accuracy, answer correctness, latency, indexing/embedding costs, and net savings.
-
-**This workstream is a plan, not an implemented feature.** MCP connectivity, agent API keys, gateway endpoints, SDKs, analytics tables, benchmarks, and the Agent Analytics workspace are not available yet. Existing API routes and the seven current workspaces remain the compatibility baseline for this extension.
-
-The implementation sequence is G0 audit and non-regression baseline, G1 shared gateway services, G2 MCP, G3 REST/OpenAPI, G4 progressive context, G5 telemetry, G6 savings benchmarks, G7 analytics UI, G8 SDKs, and G9 integrations and release documentation. G0 must inventory the current contracts and create `docs/NON_REGRESSION_BASELINE.md` before implementation files are changed. See [`docs/agent-gateway-plan.md`](docs/agent-gateway-plan.md) for the tool-by-tool reuse map, architecture, security/data model, benchmark rules, phase gates, and decisions to settle during the audit.
+Current database history is `0001` through `0009`. The canonical schema, API contracts, and existing endpoints are preserved as the platform evolves.
 
 ## Getting started
 
@@ -251,6 +191,8 @@ uvicorn codemind.main:app --reload
 
 The app is available at `http://127.0.0.1:8000`; the workbench is at `/`, the OpenAPI schema at `/openapi.json`, and the interactive API reference at `/docs`. Check readiness with `GET /api/v1/health/ready`.
 
+See a [full end-to-end example](examples/walkthrough/README.md) with expected evidence for each step.
+
 For durable background processing, keep `CODEMIND_WORKER_INLINE_FALLBACK=true` for a single-process development loop, or disable it and run a worker in a second terminal:
 
 ```powershell
@@ -266,14 +208,14 @@ Register a public GitHub repository:
 
 ```powershell
 $repository = Invoke-RestMethod -Method Post `
-  -Uri http://127.0.0.1:8000/api/v1/repositories `
-  -ContentType 'application/json' `
-  -Body '{"name":"sample","source_type":"github","source":"https://github.com/OWNER/REPOSITORY"}'
+ -Uri http://127.0.0.1:8000/api/v1/repositories `
+ -ContentType 'application/json' `
+ -Body '{"name":"sample","source_type":"github","source":"https://github.com/OWNER/REPOSITORY"}'
 
 Invoke-RestMethod -Method Post `
-  -Uri "http://127.0.0.1:8000/api/v1/repositories/$($repository.id)/ingestions" `
-  -ContentType 'application/json' `
-  -Body '{"ref":"main"}'
+ -Uri "http://127.0.0.1:8000/api/v1/repositories/$($repository.id)/ingestions" `
+ -ContentType 'application/json' `
+ -Body '{"ref":"main"}'
 ```
 
 Ingest a local repository by allowing its parent directory before starting the API:
@@ -284,20 +226,48 @@ $env:CODEMIND_ALLOWED_LOCAL_ROOTS = '["C:\\Users\\you\\src"]'
 
 Register it with `source_type` set to `local` and `source` set to the absolute Git root. Only roots inside the configured allowed directories are accepted.
 
-Poll `GET /api/v1/ingestions/{ingestion_id}` until the ingestion is `succeeded` or `failed`, or inspect durable work with `GET /api/v1/jobs` and `GET /api/v1/outbox`. Search at `GET /api/v1/repositories/{repository_id}/symbols?q=PaymentService`. Each result includes its commit, path, exact line range, and source excerpt.
+Poll `GET /api/v1/ingestions/{ingestion_id}` until the ingestion is `succeeded` or `failed`, or inspect durable work with `GET /api/v1/jobs` and `GET /api/v1/outbox`. Search at `GET /api/v1/repositories/{repository_id}/search?q=retrieval`. Each result includes its commit, path, exact line range, and source excerpt.
+
+The response names the commit it was answered from and the exact line range of each hit, so a result can be checked against the tree. A search for `retrieval` on this repository, trimmed to its first result:
+
+```json
+{
+  "repository_id": "850ea570-3d88-41c1-b3f0-6e93fedbd801",
+  "query": "retrieval",
+  "commit_hash": "e2b50378b6d3efbc3681fc83c1f2afc4f4bbf7f9",
+  "channels": {
+    "database_lexical": "available",
+    "symbol_name": "available",
+    "opensearch_bm25": "disabled",
+    "qdrant_dense": "disabled"
+  },
+  "results": [
+    {
+      "score": 0.01639344262295082,
+      "kind": "file",
+      "path": "src/codemind/main.py",
+      "commit_hash": "e2b50378b6d3efbc3681fc83c1f2afc4f4bbf7f9",
+      "start_line": 59,
+      "end_line": 64,
+      "source": "from codemind.pr_intel.analyzer import analyze_pull_request_impact\nfrom codemind.pr_intel.checks import publish_pr_check_run\nfrom codemind.retrieval import (\n    graph_edges_for_frontier,\n    search_opensearch,\n    search_qdrant,",
+      "channels": [
+        "database_lexical"
+      ]
+    }
+  ]
+}
+```
 
 ### Docker Compose
 
 ```powershell
-$env:POSTGRES_PORT = "15432"        # Optional host ports.
+$env:POSTGRES_PORT = "15432" # Optional host ports.
 $env:CODEMIND_PORT = "18000"
 $env:NEO4J_PASSWORD = "use-a-local-secret"
 docker compose up --build
 ```
 
-Compose starts the API, a dedicated worker (`python -m codemind.worker`), an internal sandbox manager, PostgreSQL, Redis, OpenSearch, Qdrant, and Neo4j. Host ports bind to localhost, migrations run in the API container, and `./repositories` is mounted read-only into the API and worker. Default passwords are for local development only; set `POSTGRES_PASSWORD`, `NEO4J_PASSWORD`, and `CODEMIND_JWT_HS256_SECRET` before using a shared environment.
-
-The internal sandbox service needs access to the Docker socket to create disposable test containers. Only the sandbox service mounts that socket. Each test container runs as a non-root user with networking disabled, a read-only root filesystem, dropped capabilities, CPU/memory/process limits, and a temporary workspace. Keep this development stack on a trusted machine; do not expose the sandbox service or Docker socket externally.
+Compose starts the API, a dedicated worker (`python -m codemind.worker`), PostgreSQL, Redis, OpenSearch, Qdrant, and Neo4j. Host ports bind to localhost, migrations run in the API container, and `./repositories` is mounted read-only into the API and worker. Default passwords are for local development only; set `POSTGRES_PASSWORD`, `NEO4J_PASSWORD`, and `CODEMIND_JWT_HS256_SECRET` before using a shared environment.
 
 The lexical OpenSearch channel works without a model. To enable dense vectors, run Ollama on the host, pull the embedding model (`ollama pull embeddinggemma`), and set `CODEMIND_OLLAMA_URL=http://host.docker.internal:11434` in the Compose `.env`. Restart the API and use **Rebuild indexes** for existing repositories. The app reports `waiting_for_ollama` until embeddings are available.
 
@@ -341,9 +311,6 @@ Settings use the `CODEMIND_` prefix and can be supplied through environment vari
 | `CODEMIND_NEO4J_DATABASE` | `neo4j` | Target Neo4j database |
 | `CODEMIND_NEO4J_USERNAME` | `neo4j` | Neo4j username |
 | `CODEMIND_NEO4J_PASSWORD` | empty | Neo4j password |
-| `CODEMIND_SANDBOX_URL` | empty | Internal sandbox runner URL; set by Compose |
-| `CODEMIND_SANDBOX_TOKEN` | empty | Shared internal token for the sandbox service |
-| `CODEMIND_SANDBOX_TIMEOUT_SECONDS` | `120` | Maximum test command duration, up to 300 seconds |
 
 ## API surface
 
@@ -400,12 +367,8 @@ The complete OpenAPI schema is served at `/openapi.json` and the interactive ref
 | `GET` | `/api/v1/repositories/{id}/security/overview` | Read dependency inventory and vulnerability exposure |
 | `POST` | `/api/v1/repositories/{id}/cicd/sync` | Parse workflows and sync Actions runs |
 | `GET` | `/api/v1/repositories/{id}/cicd/intelligence` | Correlate failures, detect flaky workflows, and recommend tests |
-| `POST` / `GET` | `/api/v1/repositories/{id}/patch-proposals` | Create reviewable diffs against successful indexed commits and list drafts |
-| `POST` | `/api/v1/patch-proposals/{id}/runs` | Queue an explicit isolated test run for a proposal |
-| `GET` | `/api/v1/patch-proposals/{id}` | Read a proposal and its diff |
-| `GET` | `/api/v1/patch-runs/{id}` | Read sandbox state, bounded output, and exit status |
 
-Patch proposals are inert diffs bound to an indexed base commit. The API rejects paths outside that snapshot (except new files), limits proposals to 20 files, and requires contributor access to create or run them. Runs are durable worker jobs and accept only a Python/pytest argument vector; shell strings are not accepted. The sandbox service creates a temporary no-network container and removes it after completion. This is the initial Python profile; generated patch creation and hardened shared-host execution are not included.
+Phase 8 routes for patch proposals and sandbox runs will be added without changing the contracts above.
 
 ## Development checks
 
@@ -422,7 +385,6 @@ The suite currently contains **38 passing tests** across API, parser, ingestion,
 ## Documentation
 
 - [`docs/architecture-plan.md`](docs/architecture-plan.md) — detailed architecture, data model, and delivery plan.
-- [`docs/agent-gateway-plan.md`](docs/agent-gateway-plan.md) — planned MCP/REST gateway, progressive context, telemetry, savings benchmarks, SDKs, integrations, and Agent Analytics rollout.
 - This README — current capabilities, setup, configuration, API surface, and operating notes.
 
 ## Contributing
@@ -432,3 +394,32 @@ Proposed changes should preserve the project principles above: explicit provenan
 ## License
 
 MIT, see LICENSE
+
+## Getting CodeMind
+
+- Source: clone `https://github.com/Tuhin-SnapD/codemind` and run the local stack described above.
+- Hosted demo: `https://tuhin-snapd-codemind.hf.space/` (the Hugging Face Space launcher; you bring the model provider).
+- Container images are built from the `Dockerfile` in this repository, and CI builds them on every push.
+
+## Feedback and issues
+
+Bugs and feature requests go to the issue tracker: <https://github.com/Tuhin-SnapD/codemind/issues/new/choose>. Please do not report security problems publicly - see [SECURITY.md](SECURITY.md) for private reporting through GitHub Security Advisories.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) describes the process: fork, branch, add tests for new behaviour, run `pytest` and `ruff check .` locally, then open a pull request against `main`. Pull requests run the same CI as `main` (ruff, pytest, Docker build, Trivy filesystem scan) before review.
+
+## Build and test
+
+- Build the images: `docker compose build`
+- Run the stack: `docker compose up`
+- Tests: `python -m pytest`
+- Lint: `python -m ruff check .`
+
+## Supported versions
+
+`main` is the only supported line. Fixes land there and ship in the next build. See [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT - see [LICENSE](LICENSE).

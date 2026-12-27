@@ -22,7 +22,7 @@ jobs:
             -o codemind-${GITHUB_REF_NAME}.tar.gz HEAD
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: codemind-${{ github.ref_name }}.tar.gz
 

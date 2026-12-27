@@ -191,6 +191,8 @@ uvicorn codemind.main:app --reload
 
 The app is available at `http://127.0.0.1:8000`; the workbench is at `/`, the OpenAPI schema at `/openapi.json`, and the interactive API reference at `/docs`. Check readiness with `GET /api/v1/health/ready`.
 
+See a [full end-to-end example](examples/walkthrough/README.md) with expected evidence for each step.
+
 For durable background processing, keep `CODEMIND_WORKER_INLINE_FALLBACK=true` for a single-process development loop, or disable it and run a worker in a second terminal:
 
 ```powershell

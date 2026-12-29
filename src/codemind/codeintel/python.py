@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
-from tree_sitter import Node
-from tree_sitter_language_pack import get_parser
+from tree_sitter import Node, Parser
+from tree_sitter_language_pack import get_language
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ def parse_python(content: str) -> ParseResult:
     edges without a target symbol.
     """
     source = content.encode("utf-8")
-    tree = get_parser("python").parse(source)
+    tree = Parser(get_language("python")).parse(source)
     root = tree.root_node
     lines = content.splitlines()
     module_key = "module:<module>"

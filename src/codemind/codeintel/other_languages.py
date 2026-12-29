@@ -1,7 +1,7 @@
 """Tree-sitter adapters for JavaScript, TypeScript, Go, and Java."""
 
-from tree_sitter import Node
-from tree_sitter_language_pack import get_parser
+from tree_sitter import Node, Parser
+from tree_sitter_language_pack import get_language
 
 from codemind.codeintel.python import (
     ExtractedRelationship,
@@ -157,7 +157,7 @@ def _relationship_targets(node: Node, language: str, source: bytes) -> list[tupl
 def parse_source(content: str, language: str) -> ParseResult:
     """Extract declarations and evidence-bearing relationships from one file."""
     source = content.encode("utf-8")
-    tree = get_parser(language).parse(source)
+    tree = Parser(get_language(language)).parse(source)
     root = tree.root_node
     lines = content.splitlines()
     module_key = "module:<module>"

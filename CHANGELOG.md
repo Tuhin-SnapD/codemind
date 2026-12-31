@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Documentation for the Hugging Face Space launcher (#37, 2026-12-19).
 
 ### Fixed
+- Workflow collection failures now raise WorkflowCollectionError and are reported via workflows_error in CI/CD sync and intelligence responses instead of silently returning an empty list (#56, 2026-12-31).
 - Every stacked route decorator is now indexed, so a route declared with several decorators appears under each of them (#49, 2026-12-21).
 - Sandbox health returns 503 when the runner token is missing (#38, 2026-12-20).
 - Database engine creation is deferred until first use (#36, 2026-12-20).

@@ -550,6 +550,7 @@ class CICDIntelligenceRead(BaseModel):
     flaky_candidates: list[dict[str, Any]]
     targeted_tests: list[dict[str, Any]]
     targeted_commands: list[str]
+    workflows_error: str | None = None
 
 
 class PatchProposalCreate(BaseModel):

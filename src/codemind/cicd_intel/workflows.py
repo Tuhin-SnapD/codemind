@@ -92,6 +92,10 @@ def parse_workflow_yaml(path: str, content: str) -> dict[str, Any] | None:
     }
 
 
+class WorkflowCollectionError(Exception):
+    """Raised when workflow definitions cannot be collected from a repository."""
+
+
 def collect_workflows_from_repo(
     repo: Repository,
     *,
@@ -114,8 +118,11 @@ def collect_workflows_from_repo(
                     bpath.endswith(".yml") or bpath.endswith(".yaml")
                 ):
                     raw_files[bpath] = blob.data_stream.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
+        except Exception as exc:
+            target = commit_hash or "HEAD"
+            raise WorkflowCollectionError(
+                f"Failed to collect workflows from {repo.source} at {target}: {exc}"
+            ) from exc
 
     parsed: list[dict[str, Any]] = []
     for wf_path, content in sorted(raw_files.items()):
@@ -192,9 +199,14 @@ def sync_repository_cicd(
     client: GitHubClient | None = None,
 ) -> dict[str, Any]:
     """Sync workflow YAML definitions and Actions run history/failures."""
-    parsed_wfs = collect_workflows_from_repo(
-        repo, commit_hash=ingestion.commit_hash, explicit_workflows=explicit_workflows
-    )
+    workflows_error: str | None = None
+    try:
+        parsed_wfs = collect_workflows_from_repo(
+            repo, commit_hash=ingestion.commit_hash, explicit_workflows=explicit_workflows
+        )
+    except WorkflowCollectionError as exc:
+        parsed_wfs = []
+        workflows_error = str(exc)
     db.execute(
         delete(CIWorkflowDefinition).where(
             CIWorkflowDefinition.repository_id == repo.id,
@@ -252,6 +264,7 @@ def sync_repository_cicd(
     return {
         "workflows_synced": len(parsed_wfs),
         "runs_synced": runs_synced,
+        "workflows_error": workflows_error,
     }
 
 
@@ -280,9 +293,15 @@ def analyze_cicd_intelligence(
             )
         )
     )
+    workflows_error: str | None = None
     if not workflows:
         # Auto-discover from commit tree if not yet cached
-        for wf in collect_workflows_from_repo(repo, commit_hash=ingestion.commit_hash):
+        try:
+            discovered_wfs = collect_workflows_from_repo(repo, commit_hash=ingestion.commit_hash)
+        except WorkflowCollectionError as exc:
+            discovered_wfs = []
+            workflows_error = str(exc)
+        for wf in discovered_wfs:
             row = CIWorkflowDefinition(
                 repository_id=repo.id,
                 ingestion_id=ingestion.id,
@@ -446,4 +465,5 @@ def analyze_cicd_intelligence(
         "flaky_candidates": flaky_candidates,
         "targeted_tests": related_tests,
         "targeted_commands": targeted_commands[:10],
+        "workflows_error": workflows_error,
     }

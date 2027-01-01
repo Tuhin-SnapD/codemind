@@ -19,6 +19,28 @@ CodeMind indexes Git repositories into a commit-pinned model of files, symbols, 
 
 > **Project status:** CodeMind 2.0 Phases 1–7 are implemented. This includes durable jobs, organizations/RBAC/audit, GitHub App and webhook sync, PR impact analysis and Check Runs, bounded AI investigations with citation validation, engineering intelligence, dependency vulnerability reachability, and CI/CD intelligence. Reviewable patch proposals and the isolated sandbox runner remain Phase 8.
 
+## The short version
+
+**Problem.** An answer about a codebase is only useful if you can check it. Grep gives you lines with no structure, an LLM gives you a summary with no provenance, and both drift the moment someone pushes.
+
+**Number.** **6 languages** parsed (Python, JavaScript, TypeScript, TSX, Go, Java) across **10,771 lines in 33 modules** and **11 schema migrations**, covering **7 of the 8 planned phases**. Every search hit, route trace and investigation citation carries the commit, path, symbol and line range it came from, and a citation that does not match the commit is rejected before it is stored. The end-to-end walkthrough in [`examples/walkthrough`](examples/walkthrough/README.md) runs register → ingest two commits → search → trace a route → diff the commits, and records the expected output for each step.
+
+**For.** Engineers and reviewers who need "where is this used, what does this change touch, is this dependency actually reachable" answered with something they can click through to the line.
+
+**Demo.** [tuhin-snapd-codemind.hf.space](https://tuhin-snapd-codemind.hf.space) is the workbench on a seeded set of popular repositories. Locally, `docker compose up --build` brings up the API, worker, PostgreSQL, OpenSearch, Qdrant and Neo4j.
+
+**Status, plainly.** Phases 1 to 7 are implemented. Phase 8, reviewable patch proposals and the isolated sandbox runner, is not built. Local development uses SQLite and works without the optional search and graph adapters.
+
+### Instead of
+
+| Instead of | Use it when | This is for |
+|---|---|---|
+| Grep, ripgrep or GitHub code search | You know the string you are looking for | Questions about symbols, callers, routes and tests, where the answer has to survive a commit changing underneath it |
+| An LLM pointed at the repository | You want a quick summary and will check it yourself | Answers whose citations are validated against a commit before they are stored, with verified facts, inferences and hypotheses kept apart |
+| Sourcegraph or an IDE index | You want navigation for one developer on one repo | A queryable, commit-pinned model you can also run offline, with PR impact and CI history in the same place |
+
+---
+
 ## What CodeMind does
 
 - **Repository intelligence** — Index Python, JavaScript, TypeScript, TSX, Go, and Java with Tree-sitter, resolve imports and calls across files, inspect symbols, trace HTTP routes into downstream code and tests, diff commits, and explore bounded graph neighborhoods.

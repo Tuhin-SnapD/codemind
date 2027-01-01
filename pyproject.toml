@@ -31,7 +31,7 @@ dependencies = [
 dev = [
   "pytest>=9.2.0,<10",
   "ruff>=0.17.8,<1",
-  "understudy @ git+https://github.com/Tuhin-SnapD/understudy.git",
+  "understudy-cli @ git+https://github.com/Tuhin-SnapD/understudy.git",
 ]
 # Only the sandbox runner (Dockerfile.sandbox) needs the Docker SDK.
 # codemind.sandbox_validation and its tests deliberately do not.

@@ -35,7 +35,7 @@ dev = [
 ]
 # Only the sandbox runner (Dockerfile.sandbox) needs the Docker SDK.
 # codemind.sandbox_validation and its tests deliberately do not.
-sandbox = ["docker>=7.1,<8"]
+sandbox = ["docker>=7.2.0,<8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/codemind"]
